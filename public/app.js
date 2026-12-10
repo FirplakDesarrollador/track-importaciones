@@ -139,6 +139,37 @@ function estadoPor(r) {
   return m || 'En producción';
 }
 const etaRef = r => r.eta_estimada_fpk || r.eta_segun_oc || null;
+
+// ------------------------------------------------------------------ ETA calculada (paso 2)
+// «ETA estimada por Firplak» = fecha de embarque + días calendario, según tipo de carga y país del proveedor (proveedores_impo.pais).
+// Reglas acordadas por Catalina. Lo que no está aquí NO se calcula (no se inventa).
+const ETA_REGLAS = {
+  Express: { '*': 8 },                                   // todos los países
+  Air:     { usa: 10, china: 15, canada: 10 },           // Canadá solo Air: regla de Air USA
+  LCL:     { china: 50, usa: 15, alemania: 30 },
+  FCL20:   { china: 50 },
+  FCL40:   { china: 50 },
+};
+const normPais = p => String(p || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+const sumarDias = (iso, n) => new Date((dnum(iso) + n) * 86400000).toISOString().slice(0, 10);   // días calendario
+const paisDe = (provId, r) => (S.proveedores || []).find(p => p.id === provId)?.pais || r?.pais || null;
+// o: { fecha_embarque, tipo_carga, eta_segun_oc }  →  { fecha, dias, regla, nota } o { fecha: null, motivo, usaOC }
+function etaCalculada(o, pais) {
+  if (!o.fecha_embarque) return { fecha: null, usaOC: true, motivo: 'Sin fecha de embarque: la ETA se queda en la fecha de entrega de la OC (ETA según OC).' };
+  if (!o.tipo_carga) return { fecha: null, motivo: 'Sin tipo de carga: no se puede calcular.' };
+  const reglas = ETA_REGLAS[o.tipo_carga];
+  if (!reglas) return { fecha: null, motivo: `Tipo de carga «${o.tipo_carga}» sin regla.` };
+  const k = normPais(pais);
+  let dias = reglas['*'];
+  if (dias === undefined) {
+    if (!k) return { fecha: null, motivo: 'El proveedor no tiene país registrado: no se puede calcular.' };
+    dias = reglas[k];
+  }
+  if (dias === undefined) return { fecha: null, motivo: `Sin regla acordada para ${o.tipo_carga} · ${pais}: no se calcula.` };
+  const nota = k === 'canada' ? 'Canadá: Catalina indicó contar desde la salida de Miami; el tracker no guarda esa fecha, se usa la fecha de embarque (por confirmar).' : '';
+  return { fecha: sumarDias(o.fecha_embarque, dias), dias, regla: `${o.tipo_carga}${reglas['*'] !== undefined ? ' (todos los países)' : ' · ' + pais}`, nota };
+}
+const etaCalcDe = r => etaCalculada(r, r.pais);
 const vencidaPor = r => !CERRADOS.includes(estadoPor(r)) && !r.fecha_llegada_firplak && !!etaRef(r) && etaRef(r) < todayBog();
 function evaluarEstancamiento(r) {
   if (CERRADOS.includes(estadoPor(r))) return { nivel: 'cerrada' };
@@ -691,7 +722,7 @@ function renderList() {
       <td class="px-3 py-2.5 text-slate-700">${esc(r.responsable || '—')}</td>
       <td class="px-3 py-2.5 whitespace-nowrap">${badgeEstado(r._estado)}${CERRADOS.includes(r._estado) ? '' : pagosMini(r)}</td>
       <td class="px-3 py-2.5 text-xs">${hitoActualHtml(r)}</td>
-      <td class="px-3 py-2.5 whitespace-nowrap text-slate-700"><div title="ETA estimada FPK">${fdate(r.eta_estimada_fpk)}</div><div class="text-xs text-slate-600" title="ETA según OC">OC ${fdate(r.eta_segun_oc)}</div></td>
+      <td class="px-3 py-2.5 whitespace-nowrap text-slate-700"><div title="ETA estimada FPK">${etaListaHtml(r)}</div><div class="text-xs text-slate-600" title="ETA según OC">OC ${fdate(r.eta_segun_oc)}</div></td>
       <td class="px-3 py-2.5 text-slate-600"><div>${esc(r.embarcador || '—')}</div>${r.tipo_carga ? `<span class="px-1.5 py-0.5 bg-slate-100 rounded text-xs font-semibold text-slate-600">${esc(r.tipo_carga)}</span>` : ''}</td>
       <td class="px-3 py-2.5 whitespace-nowrap text-xs">${diasVsEta(r)}</td>
     </tr>`).join('')
@@ -703,12 +734,28 @@ function openDetail(id) {
   S.current = S.rows.find(r => r.id === id) || null;
   renderDetail(); showTab('detail');
 }
+function etaListaHtml(r) {
+  if (r.eta_estimada_fpk) return fdate(r.eta_estimada_fpk);
+  const c = etaCalcDe(r);
+  return c.fecha ? `<span class="eta-calc-txt" title="Calculada: embarque + ${c.dias} d (${esc(c.regla)}). Aún no guardada.">${fdate(c.fecha)}</span> <span class="text-xs text-slate-600">calc.</span>` : '—';
+}
+function etaDetalleHtml(r) {
+  const c = etaCalcDe(r), v = r.eta_estimada_fpk;
+  const sub = t => `<div class="text-xs text-slate-600 font-normal">${t}</div>`;
+  if (v) {
+    if (!c.fecha) return fdate(v);
+    const d = ddiff(c.fecha, v);
+    return fdate(v) + sub(`Regla (${esc(c.regla)}, +${c.dias} d): ${fdate(c.fecha)}${d ? ` · ${Math.abs(d)} d ${d > 0 ? 'después' : 'antes'} de la guardada` : ' · coincide'}`) + (c.nota ? sub(esc(c.nota)) : '');
+  }
+  if (c.fecha) return `<span class="eta-calc-txt">${fdate(c.fecha)}</span> <span class="text-xs text-slate-600 font-normal">(calculada, aún no guardada)</span>` + sub(`Embarque ${fdate(r.fecha_embarque)} + ${c.dias} d (${esc(c.regla)})`) + (c.nota ? sub(esc(c.nota)) : '');
+  return '—' + sub(esc(c.motivo));
+}
 function fieldDisplay(f, r) {
   const v = r[f.k];
   switch (f.t) {
     case 'proveedor': return esc(r.proveedor);
     case 'responsable': return esc(r.responsable || '—');
-    case 'date': return fdate(v);
+    case 'date': return f.k === 'eta_estimada_fpk' ? etaDetalleHtml(r) : fdate(v);
     case 'number': return f.k === 'valor_po' ? fusd(v) : fnum(v, 3);
     case 'bool': return v ? '<span class="text-emerald-700">✓ Sí</span>' : '<span class="text-slate-500">No</span>';
     case 'computed': return v == null ? '<span class="text-slate-600">— (falta llegada a Firplak)</span>' : `${v} días <span class="text-xs text-slate-600 font-normal">(calculado: llegada a Firplak − envío OC)</span>`;
@@ -800,6 +847,7 @@ function inputHtml(f) {
     default: ctl = `<input type="text" ${base} ${f.ph ? `placeholder="${esc(f.ph)}"` : ''} ${f.list ? `list="dl_${f.k}"` : ''}>${f.list ? `<datalist id="dl_${f.k}">${f.list.map(o => `<option value="${esc(o)}">`).join('')}</datalist>` : ''}`;
   }
   const wide = (f.t === 'textarea' || f.t === 'materiales') ? 'md:col-span-2 lg:col-span-4' : f.t === 'proveedor' ? 'md:col-span-2' : '';
+  if (f.k === 'eta_estimada_fpk') ctl += '<div id="etaCalcHint" class="eta-hint" aria-live="polite"></div>';
   return `<div class="${wide}"><label class="lbl" for="${id}">${esc(f.label)}${req}</label>${ctl}</div>`;
 }
 function buildForm() {
@@ -823,6 +871,34 @@ function onProveedorChange() {
     $('respHint').textContent = n ? `Asignado por reparto: ${n.nombre}${S.provFallback ? ' (estimado)' : ''}. Puedes cambiarlo.` : '';
   }
 }
+// Sugiere/precarga la ETA calculada en el formulario. Reglas: una ETA ya escrita (guardada o tecleada) NO se pisa;
+// solo se rellena sola si el campo está vacío o si lo llenó este mismo cálculo y la persona no lo ha tocado.
+function etaSync(noFill) {
+  const el = $('in_eta_estimada_fpk'), hint = $('etaCalcHint'); if (!el || !hint) return;
+  const o = { fecha_embarque: parseFecha($('in_fecha_embarque').value) || null, tipo_carga: $('in_tipo_carga').value, eta_segun_oc: parseFecha($('in_eta_segun_oc').value) || null };
+  const prov = $('in_proveedor_id').value, pais = paisDe(prov, S.editing);
+  const c = etaCalculada(o, prov ? pais : null);
+  const vacio = !el.value.trim(), auto = el.dataset.auto === '1';
+  if (!noFill) {
+    if (c.fecha && (vacio || auto)) { el.value = fdate(c.fecha); el.dataset.auto = '1'; }
+    else if (!c.fecha && auto) { el.value = ''; el.dataset.auto = ''; }
+  }
+  el.classList.toggle('eta-auto', el.dataset.auto === '1' && !!el.value.trim());
+  const actual = parseFecha(el.value) || null;
+  let h = '';
+  if (el.dataset.auto === '1' && c.fecha && actual === c.fecha) {
+    h = `<b>Calculada</b>: embarque ${fdate(o.fecha_embarque)} + ${c.dias} d (${esc(c.regla)}). Puedes cambiarla: lo que escribas manda.`;
+  } else if (c.fecha) {
+    const d = actual ? ddiff(c.fecha, actual) : null;
+    h = actual
+      ? `ETA escrita (se respeta). Con la regla (${esc(c.regla)}, +${c.dias} d) sería ${fdate(c.fecha)}${d ? ` (${Math.abs(d)} d ${d > 0 ? 'después' : 'antes'} de la tuya)` : ' (igual)'}. <button type="button" class="eta-use" data-eta-use="${c.fecha}">Usar la calculada</button>`
+      : `Con la regla (${esc(c.regla)}, +${c.dias} d) sería ${fdate(c.fecha)}. <button type="button" class="eta-use" data-eta-use="${c.fecha}">Usar la calculada</button>`;
+  } else {
+    h = esc(c.motivo) + (c.usaOC && o.eta_segun_oc ? ` Hoy: ${fdate(o.eta_segun_oc)}.` : '');
+  }
+  if (c.nota) h += ` <span class="eta-nota">${esc(c.nota)}</span>`;
+  if (hint.innerHTML !== h) hint.innerHTML = h;   // no reescribir si no cambió: si no, se pierde el clic en «Usar la calculada» al salir del campo
+}
 function openForm(row) {
   S.editing = row || null;
   buildForm();
@@ -840,6 +916,8 @@ function openForm(row) {
     $('formSubtitle').textContent = 'Al escoger el proveedor se asigna el responsable según el reparto (puedes cambiarlo).';
     $('btnSaveLabel').textContent = 'Guardar PO'; $('navFormLabel').textContent = 'Nueva PO';
   }
+  const ea = $('in_eta_estimada_fpk'); if (ea) ea.dataset.auto = '';
+  etaSync();
   showTab('form');
 }
 function readForm() {
@@ -1153,6 +1231,17 @@ document.addEventListener('DOMContentLoaded', () => {
   $('btnEditPo').addEventListener('click', () => S.current && openForm(S.current));
   $('btnSplitPo').addEventListener('click', openSplit);
   $('btnSaveForm').addEventListener('click', saveForm);
+  // ETA calculada: se recalcula al cambiar embarque, tipo de carga o proveedor; teclear en la ETA la vuelve manual
+  const etaEv = e => {
+    const t = e.target; if (!t || !t.id) return;
+    if (t.id === 'in_eta_estimada_fpk') { t.dataset.auto = ''; etaSync(true); }
+    else if (['in_fecha_embarque', 'in_tipo_carga', 'in_proveedor_id', 'in_eta_segun_oc'].includes(t.id)) etaSync();
+  };
+  $('poForm').addEventListener('input', etaEv); $('poForm').addEventListener('change', etaEv);
+  $('poForm').addEventListener('click', e => {
+    const b = e.target.closest('[data-eta-use]'); if (!b) return;
+    const el = $('in_eta_estimada_fpk'); el.value = fdate(b.dataset.etaUse); el.dataset.auto = '1'; etaSync();
+  });
   // Fechas dd/mm/aaaa: agrega las barras mientras se escribe
   $('poForm').addEventListener('input', e => { const el = e.target; if (!el.matches('[data-fecha]') || e.inputType?.startsWith('delete')) return; const d = el.value.replace(/\D/g, '').slice(0, 8); el.value = d.length > 4 ? `${d.slice(0, 2)}/${d.slice(2, 4)}/${d.slice(4)}` : d.length > 2 ? `${d.slice(0, 2)}/${d.slice(2)}` : d; });
   $('btnCancelForm').addEventListener('click', () => { const back = S.editing ? 'detail' : 'list'; S.editing = null; $('navFormLabel').textContent = 'Nueva PO'; showTab(back); });
