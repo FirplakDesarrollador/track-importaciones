@@ -269,15 +269,19 @@ function ocMostrar() {
   } else if (!poForm) avisos.push(`Aún no hay # PO en el formulario (OC leída: ${halladas.join(', ') || '—'}).`);
   // aviso: la OC tiene un parcial / envío aparte registrado en el tracker (p. ej. «1864-1 PARCIAL»)
   const ocsCargadas = new Set(halladas);
-  const parciales = ocParcialesRelacionados([...new Set([...halladas, ...esperadas])], ocsCargadas);
-  const parcialesHtml = parciales.map(({ oc, r, dudosa }) => {
+  // OC de referencia: las del # PO del formulario; si el formulario aún no tiene # PO, las de los PDF leídos
+  const parciales = ocParcialesRelacionados(esperadas.length ? esperadas : halladas, ocsCargadas);
+  const porFila = [];
+  parciales.forEach(p => { const g = porFila.find(x => x.r.id === p.r.id); if (g) { if (!g.ocs.includes(p.oc)) g.ocs.push(p.oc); g.dudosa = g.dudosa && p.dudosa; } else porFila.push({ ocs: [p.oc], r: p.r, dudosa: p.dudosa }); });
+  const parcialesHtml = porFila.map(({ ocs, r, dudosa }) => {
+    const oc = ocs.join(', ');
     const mats = (Array.isArray(r.materiales) ? r.materiales : []).filter(m => m && (m.codigo || m.descripcion));
     const det = [r.tipo_carga, estadoPor(r)].filter(Boolean).join(', ');
     const items = mats.length
       ? `Materiales registrados en ese parcial: ${mats.map(m => `${esc(m.codigo || '')} ${esc(m.descripcion || '')} × ${ocNum(m.cantidad)}${m.unidad ? ' ' + esc(m.unidad) : ''}`).join('; ')}.`
       : 'Ese parcial no tiene materiales registrados en el tracker: revisa sus documentos para saber qué ítem llevó.';
     const enPdf = mats.length ? lineas.filter(l => mats.some(m => m.codigo === l.codigo)).map(l => l.codigo) : [];
-    return `<p class="oc-msg oc-warn">⚠ La OC ${esc(oc)} tiene ${dudosa ? 'otra fila aérea o express' : 'un parcial o envío aparte'} registrado en el tracker: <b>${esc(r.numero_po)}</b>${det ? ` (${esc(det)})` : ''}. No precargues como nuevo el ítem que salió en ese envío. ${items}${enPdf.length ? ` En este PDF aparece: ${enPdf.map(esc).join(', ')}.` : ''}</p>`;
+    return `<p class="oc-msg oc-warn">⚠ La${ocs.length > 1 ? 's' : ''} OC ${esc(oc)} tiene${ocs.length > 1 ? 'n' : ''} ${dudosa ? 'otra fila aérea o express' : 'un parcial o envío aparte'} registrado en el tracker: <b>${esc(r.numero_po)}</b>${det ? ` (${esc(det)})` : ''}. No precargues como nuevo el ítem que salió en ese envío. ${items}${enPdf.length ? ` En este PDF aparece: ${enPdf.map(esc).join(', ')}.` : ''}</p>`;
   }).join('');
   // comparación con lo que hay hoy en el editor
   const hoy = matReadEditor() || [], mapa = new Map();
@@ -333,11 +337,13 @@ function ocEsParcial(nombre) {
 }
 // Fila aparte cuya carga es aérea o express: puede ser un envío separado de esa OC aunque el nombre no diga «parcial».
 const ocCargaAerea = r => ['air', 'express'].includes(String(r.tipo_carga || '').trim().toLowerCase());
+// OC de 4 dígitos que nombra el # PO: se ignoran números de 4 dígitos de un texto («ENVIO #3», «URGENTE #2»)
+const ocNumerosDeFila = nombre => (OC.parser ? OC.parser.numerosDePO(String(nombre || '').replace(/#\s*\d+/g, ' ')) : []);
 function ocParcialesRelacionados(ocs, ocsCargadas = new Set()) {
   const out = [], visto = new Set();
   for (const oc of ocs) for (const r of (S.rows || [])) {
     if (S.editing && r.id === S.editing.id) continue;
-    const nums = OC.parser ? OC.parser.numerosDePO(r.numero_po) : [];
+    const nums = ocNumerosDeFila(r.numero_po);
     if (!nums.includes(oc)) continue;
     // aparte por tipo de carga: solo si su # PO es la OC sola (o la OC + EXPRESS/AIR), no una fila conjunta de varias OC
     const solaAerea = ocCargaAerea(r) && nums.length === 1 && ocsCargadas.has(oc);
