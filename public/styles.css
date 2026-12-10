@@ -50,3 +50,22 @@ tr.row-link:focus-visible{outline:2px solid #2563eb;outline-offset:-2px;backgrou
 @keyframes spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
 .inp::placeholder{color:#64748b;opacity:1}
+
+/* Cargar materiales desde la OC (PDF) */
+.oc-box{border:1px solid #bfdbfe;background:#eff6ff;border-radius:.9rem;padding:.8rem 1rem;margin-bottom:.9rem}
+.oc-head{display:flex;gap:1rem;justify-content:space-between;align-items:flex-start}
+.oc-title{font-weight:700;color:#1e3a8a;font-size:.9rem}
+.oc-help{font-size:12px;color:#334155;margin-top:2px;max-width:60ch}
+.oc-btn{font-size:12px;font-weight:600;border:1px solid #93c5fd;background:#fff;color:#1d4ed8;border-radius:.6rem;padding:.4rem .8rem;cursor:pointer;white-space:nowrap}
+.oc-btn:hover{background:#dbeafe}.oc-primary{background:#2563eb;border-color:#2563eb;color:#fff}.oc-primary:hover{background:#1d4ed8}.oc-btn[disabled]{opacity:.5;cursor:not-allowed}
+.oc-drop{margin-top:.6rem;border:1px dashed #60a5fa;border-radius:.7rem;padding:.55rem;text-align:center;font-size:12px;color:#1e40af;background:#fff;cursor:pointer}
+.oc-drop.over,.oc-drop:focus-visible{background:#dbeafe;outline:2px solid #3b82f6}
+.oc-prev{margin-top:.7rem;background:#fff;border:1px solid #e2e8f0;border-radius:.7rem;padding:.7rem .8rem}
+.oc-prev-h{font-size:12px;color:#1e293b;margin-bottom:.4rem}
+.oc-msg{font-size:12px;margin:.3rem 0;color:#334155}.oc-warn{color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:.5rem;padding:.3rem .5rem}
+.oc-err{color:#9f1239;background:#fff1f2;border:1px solid #fecdd3;border-radius:.5rem;padding:.3rem .5rem}.oc-ok{color:#065f46;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:.5rem;padding:.4rem .6rem}
+.oc-diff td{background:#fffbeb}.oc-tag{font-size:10px;background:#e0e7ff;color:#3730a3;border-radius:.4rem;padding:0 .3rem;font-weight:700}
+.oc-eta{margin-top:.6rem;font-size:12px;color:#1e293b}.oc-chk{font-weight:600}.oc-note{font-size:12px;color:#475569;margin-left:.5rem}
+.oc-mode{margin-top:.5rem;font-size:12px;display:flex;gap:1rem}.oc-actions{margin-top:.7rem;display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
+.mat-row-oc .inp,.inp.oc-filled{background:#fefce8;border-color:#facc15}
+.test-banner{background:#fef3c7;border-bottom:1px solid #f59e0b;color:#78350f;font-size:12px;font-weight:700;text-align:center;padding:.35rem}

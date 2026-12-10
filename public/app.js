@@ -212,6 +212,107 @@ function matReadEditor() {
   }).filter(x => x.codigo || x.descripcion);
   return rows.length ? rows : null;
 }
+
+// ------------------------------------------------------------------ cargar materiales desde la OC de SAP (PDF)
+// Solo precarga el formulario: el usuario revisa y guarda con el botón de siempre. Lee el PDF en el navegador (pdf.js);
+// el archivo no se sube a ningún servidor. Toma código, descripción, cantidad, unidad y la FECHA DE ENTREGA (= «ETA según OC»).
+const OC = { parser: null, pdfjs: null, res: null };
+function ocLoaderHtml() {
+  return `<div id="ocLoader" class="oc-box">
+    <div class="oc-head"><div><div class="oc-title">Cargar desde la OC de SAP (PDF)</div>
+      <div class="oc-help">Elige el PDF que envía Abastecimiento (el que lleva el nombre del proveedor y el número, por ejemplo «TAIZHOU NIXI IMPORT &amp; EXPORT CO., LTD 1954.pdf»). Si la PO reúne varias OC (1939-1943), elige todos los PDF a la vez. Solo se precarga el formulario; tú revisas y guardas.</div></div>
+      <button type="button" class="oc-btn" id="btnOcPick">Elegir PDF…</button></div>
+    <div id="ocDrop" class="oc-drop" tabindex="0" role="button" aria-label="Soltar aquí el PDF de la OC">…o suelta aquí el PDF</div>
+    <input type="file" id="ocFile" accept="application/pdf,.pdf" multiple class="hidden">
+    <div id="ocPreview" role="status" aria-live="polite"></div></div>`;
+}
+function ocInit() {
+  const pick = $('btnOcPick'), file = $('ocFile'), drop = $('ocDrop'); if (!pick) return;
+  pick.addEventListener('click', () => file.click());
+  file.addEventListener('change', () => { if (file.files.length) ocLeer([...file.files]); file.value = ''; });
+  drop.addEventListener('click', () => file.click());
+  drop.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); file.click(); } });
+  ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', e => { const fs = [...(e.dataTransfer?.files || [])].filter(f => /pdf$/i.test(f.name) || f.type === 'application/pdf'); if (fs.length) ocLeer(fs); });
+  $('ocPreview').addEventListener('click', e => {
+    if (e.target.closest('#btnOcApply')) ocAplicar();
+    if (e.target.closest('#btnOcCancel')) { OC.res = null; $('ocPreview').innerHTML = ''; }
+  });
+}
+async function ocLeer(files) {
+  const box = $('ocPreview'); box.innerHTML = '<p class="oc-msg">Leyendo el PDF…</p>';
+  try {
+    if (!OC.parser) {
+      OC.parser = await import('/oc_parser.js');
+      OC.pdfjs = await import('/vendor/pdfjs/pdf.min.js');
+      OC.pdfjs.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.js';
+    }
+    const ocs = [];
+    for (const f of files) ocs.push(await OC.parser.leerOC(OC.pdfjs, await f.arrayBuffer(), f.name));
+    OC.res = { ocs, lineas: OC.parser.unirOC(ocs) };
+    ocMostrar();
+  } catch (e) {
+    box.innerHTML = `<p class="oc-msg oc-err">No pude leer el PDF: ${esc(e.message || e)}. Puedes escribir los materiales a mano como siempre.</p>`;
+  }
+}
+const ocNum = v => v == null ? '' : Number(v).toLocaleString('es-CO', { maximumFractionDigits: 3 });
+function ocMostrar() {
+  const { ocs, lineas } = OC.res, box = $('ocPreview');
+  const poForm = ($('in_numero_po')?.value || '').trim();
+  const esperadas = OC.parser.numerosDePO(poForm), halladas = ocs.map(o => o.po).filter(Boolean);
+  const avisos = ocs.flatMap(o => o.avisos.map(a => (ocs.length > 1 ? `OC ${o.po || o.archivo}: ` : '') + a));
+  if (poForm && esperadas.length) {
+    const faltan = esperadas.filter(n => !halladas.includes(n)), sobran = halladas.filter(n => !esperadas.includes(n));
+    if (sobran.length) avisos.unshift(`El PDF es de la OC ${sobran.join(', ')} y esta PO es «${poForm}». Verifica que sea el archivo correcto.`);
+    if (faltan.length) avisos.push(`Para «${poForm}» faltan las OC ${faltan.join(', ')}: lo cargado es solo una parte de los materiales.`);
+  } else if (!poForm) avisos.push(`Aún no hay # PO en el formulario (OC leída: ${halladas.join(', ') || '—'}).`);
+  // comparación con lo que hay hoy en el editor
+  const hoy = matReadEditor() || [], mapa = new Map();
+  hoy.forEach(m => { const t = mapa.get(m.codigo); if (t) { t.cantidad = (Number(t.cantidad) || 0) + (Number(m.cantidad) || 0); t._n++; } else mapa.set(m.codigo, { ...m, _n: 1 }); });   // el formulario puede repetir un código (una línea por OC): se compara la suma
+  const filas = lineas.map(l => {
+    const h = mapa.get(l.codigo); mapa.delete(l.codigo);
+    const est = !hoy.length ? '' : !h ? 'Nueva' : Number(h.cantidad) !== l.cantidad ? `Hoy: ${ocNum(h.cantidad)}${h._n > 1 ? ` (${h._n} líneas)` : ''}` : (h._n > 1 ? `Igual (suma de ${h._n} líneas)` : 'Igual');
+    return `<tr class="${est.startsWith('Hoy') ? 'oc-diff' : ''}"><td class="mono">${esc(l.codigo)}</td><td>${esc(l.descripcion)}</td><td class="num">${ocNum(l.cantidad)}${l._repetida ? ' <span class="oc-tag" title="El código aparece varias veces (páginas u OC distintas): se sumó">suma</span>' : ''}</td><td>${esc(l.unidad || '')}</td><td>${esc(est)}</td></tr>`;
+  }).join('');
+  const sobrantes = [...mapa.values()];
+  const entregas = ocs.map(o => ({ po: o.po || o.archivo, f: o.entrega })).filter(x => x.f);
+  const actual = parseFecha($('in_eta_segun_oc')?.value);
+  const sorted = [...new Set(entregas.map(x => x.f))].sort(), prop = sorted[0] || null;
+  let etaHtml = '';
+  if (!entregas.length) etaHtml = '<p class="oc-msg oc-warn">No encontré la fecha de entrega en el PDF; «ETA según OC» no se toca.</p>';
+  else {
+    const lista = entregas.map(x => `OC ${esc(x.po)}: ${fdate(x.f)}`).join(' · ');
+    const dif = actual && actual !== prop;
+    etaHtml = `<div class="oc-eta"><label class="oc-chk"><input type="checkbox" id="ocEtaChk" ${actual === prop ? 'disabled' : dif ? '' : 'checked'}> Poner «ETA según OC» = <b>${fdate(prop)}</b></label>
+      <span class="oc-note">${actual === prop ? 'Ya coincide con el formulario.' : actual ? `Hoy dice ${fdate(actual)}; no se cambia a menos que lo marques.` : 'Hoy está vacía.'} Fecha de entrega del encabezado de la OC${entregas.length > 1 ? ` (varias OC: ${lista}; propongo la más cercana)` : ''}. No toco «ETA estimada por Firplak» ni otras fechas.</span></div>`;
+  }
+  box.innerHTML = `<div class="oc-prev">
+    <div class="oc-prev-h">OC leída${ocs.length > 1 ? 's' : ''}: ${ocs.map(o => `<b>${esc(o.po || '¿?')}</b> (${o.lineas.length} línea${o.lineas.length === 1 ? '' : 's'}, ${o.paginas} pág.)`).join(', ')}</div>
+    ${avisos.map(a => `<p class="oc-msg oc-warn">⚠ ${esc(a)}</p>`).join('')}
+    ${lineas.length ? `<table class="mat-tbl"><thead><tr><th>Código SAP</th><th>Descripción</th><th class="num">Cantidad</th><th>Unidad</th>${hoy.length ? '<th>Frente al formulario</th>' : ''}</tr></thead><tbody>${filas}</tbody></table>` : ''}
+    ${sobrantes.length ? `<p class="oc-msg oc-warn">En el formulario hay ${sobrantes.length} línea(s) que no están en el PDF: ${sobrantes.map(m => esc(m.codigo)).join(', ')}.</p>` : ''}
+    ${etaHtml}
+    ${lineas.length && hoy.length ? `<div class="oc-mode"><label><input type="radio" name="ocModo" value="reemplazar" checked> Reemplazar las ${hoy.length} línea(s) actuales</label> <label><input type="radio" name="ocModo" value="agregar"> Agregar a las actuales</label></div>` : ''}
+    <div class="oc-actions"><button type="button" class="oc-btn oc-primary" id="btnOcApply" ${lineas.length || entregas.length ? '' : 'disabled'}>Precargar en el formulario</button>
+      <button type="button" class="oc-btn" id="btnOcCancel">Descartar</button><span class="oc-note">Nada se guarda todavía: después de precargar, revisa y usa «${esc($('btnSaveLabel')?.textContent || 'Guardar')}».</span></div></div>`;
+  OC.res.prop = prop;
+}
+function ocAplicar() {
+  const { lineas, prop } = OC.res, resumen = [];
+  if (lineas.length) {
+    const modo = document.querySelector('input[name="ocModo"]:checked')?.value || 'reemplazar';
+    const base = modo === 'agregar' ? (matReadEditor() || []) : [];
+    matSetEditor([...base, ...lineas.map(({ codigo, descripcion, cantidad, unidad }) => ({ codigo, descripcion, cantidad, unidad }))]);
+    document.querySelectorAll('#in_materiales .mat-rows .mat-row').forEach((el, i) => el.classList.toggle('mat-row-oc', i >= base.length));
+    resumen.push(`${lineas.length} línea(s) de materiales`);
+  }
+  if ($('ocEtaChk')?.checked && prop) { const el = $('in_eta_segun_oc'); el.value = fdate(prop); el.classList.add('oc-filled'); resumen.push('ETA según OC ' + fdate(prop)); }
+  $('ocPreview').innerHTML = `<p class="oc-msg oc-ok">✔ Precargado: ${esc(resumen.join(' y ') || 'nada')}. Está marcado en el formulario; revísalo y guarda. <b>Aún no se ha guardado nada.</b></p>`;
+  OC.res = null;
+  $('in_materiales').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
 const icons = () => window.lucide && lucide.createIcons();
 
 function toast(msg, ok = true) {
@@ -274,6 +375,12 @@ async function initAuth() {
     return;
   }
   AUTH_REQUIRED = cfg.authRequired !== false;
+  S.testMode = cfg.testMode === true;   // copia de prueba: no guarda nada
+  if (S.testMode) {
+    const b = document.createElement('div'); b.className = 'test-banner'; b.textContent = 'COPIA DE PRUEBA · datos de ejemplo · guardar está deshabilitado (no se escribe nada en Supabase)';
+    document.body.prepend(b);
+    const sv = $('btnSaveForm'); sv.disabled = true; sv.classList.add('opacity-60', 'cursor-not-allowed'); sv.title = 'Deshabilitado en la copia de prueba';
+  }
   if (!AUTH_REQUIRED) { loadAll(); return; }   // modo local sin inicio de sesión
   SB = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
     auth: { persistSession: true, autoRefreshToken: true, storageKey: 'comex-impo-auth' },
@@ -561,7 +668,7 @@ function inputHtml(f) {
     case 'date': ctl = `<input type="text" inputmode="numeric" placeholder="dd/mm/aaaa" maxlength="10" autocomplete="off" data-fecha ${base}>`; break;
     case 'number': ctl = `<input type="number" min="0" step="${f.step}" ${base}>`; break;
     case 'textarea': ctl = `<textarea rows="3" ${base}></textarea>`; break;
-    case 'materiales': ctl = `<div id="${id}" class="mat-editor"><div class="mat-row mat-head"><span>Código SAP</span><span>Descripción</span><span>Cantidad</span><span>Unidad</span><span></span></div><div class="mat-rows"></div><button type="button" class="mat-add" id="btnMatAdd">+ Agregar línea</button></div>`; break;
+    case 'materiales': ctl = `${ocLoaderHtml()}<div id="${id}" class="mat-editor"><div class="mat-row mat-head"><span>Código SAP</span><span>Descripción</span><span>Cantidad</span><span>Unidad</span><span></span></div><div class="mat-rows"></div><button type="button" class="mat-add" id="btnMatAdd">+ Agregar línea</button></div>`; break;
     case 'computed': ctl = `<div class="inp bg-slate-100 text-slate-500" id="${id}">Se calcula solo: llegada a Firplak − envío OC</div>`; break;
     default: ctl = `<input type="text" ${base} ${f.ph ? `placeholder="${esc(f.ph)}"` : ''} ${f.list ? `list="dl_${f.k}"` : ''}>${f.list ? `<datalist id="dl_${f.k}">${f.list.map(o => `<option value="${esc(o)}">`).join('')}</datalist>` : ''}`;
   }
@@ -575,6 +682,7 @@ function buildForm() {
   $('in_proveedor_id').addEventListener('change', onProveedorChange);
   $('btnMatAdd').addEventListener('click', () => $('in_materiales').querySelector('.mat-rows').insertAdjacentHTML('beforeend', matRowHtml()));
   $('in_materiales').addEventListener('click', e => { if (e.target.closest('.mat-del')) e.target.closest('.mat-row').remove(); });
+  ocInit();
   const note = $('provFallbackNote');
   note.classList.toggle('hidden', !S.provFallback);
   note.textContent = S.provFallback ? 'Aviso: la llave actual no puede leer la tabla de proveedores (proveedores_impo). La lista de proveedores se arma desde las PO cargadas y el responsable sugerido es el de la PO más reciente de cada proveedor; revísalo antes de guardar.' : '';
@@ -690,6 +798,7 @@ function buildPayload(o, original) {
   return body;
 }
 async function saveForm() {
+  if (S.testMode) { toast('Copia de prueba: guardar está deshabilitado. Nada se guardó.', false); return; }
   const o = readForm();
   // Regla de traslado (la aplica también la base, trigger a_trg_importaciones_traslado): si hay liquidación y no traslado, queda Terminada.
   if (o.fecha_liquidacion && !o.fecha_traslado && o.estado_eta !== 'Cancelada') o.estado_eta = 'Terminada';
@@ -795,6 +904,7 @@ function splitPlan(r, nm, rename, nuevo, qtys) {
   return { errs, origen, parcial };
 }
 async function doSplit(r, nm) {
+  if (S.testMode) { toast('Copia de prueba: no se guarda nada.', false); return; }
   const qtys = [...document.querySelectorAll('.split-q')].map(el => el.value === '' ? 0 : Number(el.value));
   const plan = splitPlan(r, nm, $('spRename').value.trim(), $('spNuevo').value.trim(), qtys);
   const box = $('splitErr');
