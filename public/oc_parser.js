@@ -52,7 +52,9 @@ function parsePagina(items) {
     res.lineas.push(l);
   });
   // Total de la OC (solo para validar)
-  const tt = items.filter(i => /^TOTAL$/i.test(i.s) && i.x > xCantFin - 30).sort((a, b) => a.y - b.y)[0];
+  // preferir SUBTOTAL (sin IVA): algunas OC, como la 1934, llevan IVA y el TOTAL final no cuadra con las líneas
+  const tt = items.filter(i => /^SUBTOTAL$/i.test(i.s) && i.x > xCantFin - 30).sort((a, b) => a.y - b.y)[0]
+          || items.filter(i => /^TOTAL$/i.test(i.s) && i.x > xCantFin - 30).sort((a, b) => a.y - b.y)[0];
   if (tt) { const v = items.find(i => Math.abs(i.y - tt.y) < 4 && i.x > tt.x + 5 && /USD/i.test(i.s)); if (v) res.total_oc = parseNum(v.s); }
   return res;
 }

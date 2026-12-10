@@ -215,7 +215,7 @@ function matReadEditor() {
 
 // ------------------------------------------------------------------ cargar materiales desde la OC de SAP (PDF)
 // Solo precarga el formulario: el usuario revisa y guarda con el botón de siempre. Lee el PDF en el navegador (pdf.js);
-// el archivo no se sube a ningún servidor. Toma código, descripción, cantidad, unidad y la FECHA DE ENTREGA (= «ETA según OC»).
+// el archivo no se sube a ningún servidor. Toma código, descripción y cantidad (sin unidad) y la FECHA DE ENTREGA (= «ETA según OC»).
 const OC = { parser: null, pdfjs: null, res: null };
 function ocLoaderHtml() {
   return `<div id="ocLoader" class="oc-box">
@@ -273,24 +273,32 @@ function ocMostrar() {
   const filas = lineas.map(l => {
     const h = mapa.get(l.codigo); mapa.delete(l.codigo);
     const est = !hoy.length ? '' : !h ? 'Nueva' : Number(h.cantidad) !== l.cantidad ? `Hoy: ${ocNum(h.cantidad)}${h._n > 1 ? ` (${h._n} líneas)` : ''}` : (h._n > 1 ? `Igual (suma de ${h._n} líneas)` : 'Igual');
-    return `<tr class="${est.startsWith('Hoy') ? 'oc-diff' : ''}"><td class="mono">${esc(l.codigo)}</td><td>${esc(l.descripcion)}</td><td class="num">${ocNum(l.cantidad)}${l._repetida ? ' <span class="oc-tag" title="El código aparece varias veces (páginas u OC distintas): se sumó">suma</span>' : ''}</td><td>${esc(l.unidad || '')}</td><td>${esc(est)}</td></tr>`;
+    return `<tr class="${est.startsWith('Hoy') ? 'oc-diff' : ''}"><td class="mono">${esc(l.codigo)}</td><td>${esc(l.descripcion)}</td><td class="num">${ocNum(l.cantidad)}${l._repetida ? ' <span class="oc-tag" title="El código aparece varias veces (páginas u OC distintas): se sumó">suma</span>' : ''}</td><td>${esc(est)}</td></tr>`;
   }).join('');
   const sobrantes = [...mapa.values()];
   const entregas = ocs.map(o => ({ po: o.po || o.archivo, f: o.entrega })).filter(x => x.f);
   const actual = parseFecha($('in_eta_segun_oc')?.value);
   const sorted = [...new Set(entregas.map(x => x.f))].sort(), prop = sorted[0] || null;
-  let etaHtml = '';
+  let etaHtml = '', etaAplicable = false;
   if (!entregas.length) etaHtml = '<p class="oc-msg oc-warn">No encontré la fecha de entrega en el PDF; «ETA según OC» no se toca.</p>';
   else {
     const lista = entregas.map(x => `OC ${esc(x.po)}: ${fdate(x.f)}`).join(' · ');
-    const dif = actual && actual !== prop;
-    etaHtml = `<div class="oc-eta"><label class="oc-chk"><input type="checkbox" id="ocEtaChk" ${actual === prop ? 'disabled' : dif ? '' : 'checked'}> Poner «ETA según OC» = <b>${fdate(prop)}</b></label>
-      <span class="oc-note">${actual === prop ? 'Ya coincide con el formulario.' : actual ? `Hoy dice ${fdate(actual)}; no se cambia a menos que lo marques.` : 'Hoy está vacía.'} Fecha de entrega del encabezado de la OC${entregas.length > 1 ? ` (varias OC: ${lista}; propongo la más cercana)` : ''}. No toco «ETA estimada por Firplak» ni otras fechas.</span></div>`;
+    const varias = entregas.length > 1 ? ` (${lista}; se toma la más cercana)` : '';
+    if (!actual) {
+      etaAplicable = true;
+      etaHtml = `<div class="oc-eta"><label class="oc-chk"><input type="checkbox" id="ocEtaChk" checked> Poner «ETA según OC» = <b>${fdate(prop)}</b></label>
+        <span class="oc-note">Hoy está vacía. Fecha de entrega del encabezado de la OC${varias}. No toco «ETA estimada por Firplak» ni otras fechas.</span></div>`;
+    } else if (actual === prop) {
+      etaHtml = `<div class="oc-eta"><span class="oc-note">«ETA según OC» ya coincide con la fecha de entrega de la OC (${fdate(prop)})${varias}.</span></div>`;
+    } else {
+      etaHtml = `<div class="oc-eta"><span class="oc-note">ℹ Solo información: el formulario tiene «ETA según OC» = <b>${fdate(actual)}</b> y la OC dice <b>${fdate(prop)}</b>${varias}. No se propone cambiarla (puede haberse ajustado a mano). No toco «ETA estimada por Firplak» ni otras fechas.</span></div>`;
+    }
   }
+  OC.res.etaAplicable = etaAplicable;
   box.innerHTML = `<div class="oc-prev">
     <div class="oc-prev-h">OC leída${ocs.length > 1 ? 's' : ''}: ${ocs.map(o => `<b>${esc(o.po || '¿?')}</b> (${o.lineas.length} línea${o.lineas.length === 1 ? '' : 's'}, ${o.paginas} pág.)`).join(', ')}</div>
     ${avisos.map(a => `<p class="oc-msg oc-warn">⚠ ${esc(a)}</p>`).join('')}
-    ${lineas.length ? `<table class="mat-tbl"><thead><tr><th>Código SAP</th><th>Descripción</th><th class="num">Cantidad</th><th>Unidad</th>${hoy.length ? '<th>Frente al formulario</th>' : ''}</tr></thead><tbody>${filas}</tbody></table>` : ''}
+    ${lineas.length ? `<table class="mat-tbl"><thead><tr><th>Código SAP</th><th>Descripción</th><th class="num">Cantidad</th>${hoy.length ? '<th>Frente al formulario</th>' : ''}</tr></thead><tbody>${filas}</tbody></table>` : ''}
     ${sobrantes.length ? `<p class="oc-msg oc-warn">En el formulario hay ${sobrantes.length} línea(s) que no están en el PDF: ${sobrantes.map(m => esc(m.codigo)).join(', ')}.</p>` : ''}
     ${etaHtml}
     ${lineas.length && hoy.length ? `<div class="oc-mode"><label><input type="radio" name="ocModo" value="reemplazar" checked> Reemplazar las ${hoy.length} línea(s) actuales</label> <label><input type="radio" name="ocModo" value="agregar"> Agregar a las actuales</label></div>` : ''}
@@ -299,15 +307,17 @@ function ocMostrar() {
   OC.res.prop = prop;
 }
 function ocAplicar() {
-  const { lineas, prop } = OC.res, resumen = [];
+  const { lineas, prop, etaAplicable } = OC.res, resumen = [];
   if (lineas.length) {
     const modo = document.querySelector('input[name="ocModo"]:checked')?.value || 'reemplazar';
+    const prevUnidad = new Map();
+    (matReadEditor() || []).forEach(m => { if (m.codigo && m.unidad && !prevUnidad.has(m.codigo)) prevUnidad.set(m.codigo, m.unidad); });
     const base = modo === 'agregar' ? (matReadEditor() || []) : [];
-    matSetEditor([...base, ...lineas.map(({ codigo, descripcion, cantidad, unidad }) => ({ codigo, descripcion, cantidad, unidad }))]);
+    matSetEditor([...base, ...lineas.map(l => ({ codigo: l.codigo, descripcion: l.descripcion, cantidad: l.cantidad, unidad: prevUnidad.get(l.codigo) ?? null }))]);   // la unidad no se toma del PDF: si la línea ya la tenía, se conserva
     document.querySelectorAll('#in_materiales .mat-rows .mat-row').forEach((el, i) => el.classList.toggle('mat-row-oc', i >= base.length));
     resumen.push(`${lineas.length} línea(s) de materiales`);
   }
-  if ($('ocEtaChk')?.checked && prop) { const el = $('in_eta_segun_oc'); el.value = fdate(prop); el.classList.add('oc-filled'); resumen.push('ETA según OC ' + fdate(prop)); }
+  if (etaAplicable && $('ocEtaChk')?.checked && prop) { const el = $('in_eta_segun_oc'); el.value = fdate(prop); el.classList.add('oc-filled'); resumen.push('ETA según OC ' + fdate(prop)); }
   $('ocPreview').innerHTML = `<p class="oc-msg oc-ok">✔ Precargado: ${esc(resumen.join(' y ') || 'nada')}. Está marcado en el formulario; revísalo y guarda. <b>Aún no se ha guardado nada.</b></p>`;
   OC.res = null;
   $('in_materiales').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
