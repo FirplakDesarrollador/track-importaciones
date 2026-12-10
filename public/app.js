@@ -239,6 +239,14 @@ function ocInit() {
     if (e.target.closest('#btnOcApply')) ocAplicar();
     if (e.target.closest('#btnOcCancel')) { OC.res = null; $('ocPreview').innerHTML = ''; }
   });
+  $('ocPreview').addEventListener('input', e => {
+    const inp = e.target.closest('.oc-in'); if (!inp || !OC.res) return;
+    OC.res.manual[inp.dataset.cod] = inp.value; const pos = inp.selectionStart;
+    $('ocTabla').innerHTML = ocTablaHtml();
+    const nuevo = [...document.querySelectorAll('#ocTabla .oc-in')].find(x => x.dataset.cod === inp.dataset.cod);
+    if (nuevo) { nuevo.focus(); try { nuevo.setSelectionRange(pos, pos); } catch (_) {} }
+    $('btnOcApply').disabled = !(ocLineasFinales().length || OC.res.etaAplicable || OC.res.prop);
+  });
 }
 async function ocLeer(files) {
   const box = $('ocPreview'); box.innerHTML = '<p class="oc-msg">Leyendo el PDF…</p>';
@@ -257,6 +265,50 @@ async function ocLeer(files) {
   }
 }
 const ocNum = v => v == null ? '' : Number(v).toLocaleString('es-CO', { maximumFractionDigits: 3 });
+// Regla de Catalina: a cada orden se le carga lo que le corresponde = cantidad de la OC − lo enviado en sus parciales registrados.
+// Si el parcial no tiene materiales registrados, su cantidad es DESCONOCIDA: no se adivina; la persona la escribe o la deja vacía (⚠).
+function ocCalcular() {
+  const { lineas, parc, manual } = OC.res, hayDesconocido = !!(parc && parc.sinMat.length);
+  return lineas.map(l => {
+    const det = [];
+    (parc ? parc.conMat : []).forEach(p => {
+      if (!p.ocs.some(o => (l._oc || []).includes(o))) return;   // el parcial es de otra OC que no tiene este ítem
+      const q = p.mats.filter(m => m.codigo === l.codigo).reduce((t, m) => t + (Number(m.cantidad) || 0), 0);
+      if (q) det.push({ po: p.r.numero_po, q });
+    });
+    const conocido = det.reduce((t, d) => t + d.q, 0);
+    const mv = manual[l.codigo], escrito = hayDesconocido && mv != null && mv !== '' && isFinite(Number(mv)) && Number(mv) >= 0 ? Number(mv) : null;
+    const enviado = Math.round((conocido + (escrito || 0)) * 1000) / 1000;
+    const sinDato = hayDesconocido && escrito == null;
+    const cant = l.cantidad;
+    const corresponde = cant == null ? null : Math.max(0, Math.round((cant - enviado) * 1000) / 1000);
+    return { ...l, det, conocido, escrito, enviado, sinDato, corresponde, ajustada: enviado > 0 && cant != null, cero: cant != null && enviado > 0 && corresponde === 0, exceso: cant != null && enviado > cant };
+  });
+}
+// Líneas que se precargan: cantidad que corresponde; las que quedan en 0 no se agregan.
+const ocLineasFinales = () => !OC.res ? [] : ocCalcular().filter(l => !l.cero).map(l => ({ codigo: l.codigo, descripcion: l.descripcion, cantidad: l.corresponde, unidad: l.unidad }));
+function ocTablaHtml() {
+  const { lineas, parc } = OC.res; if (!lineas.length) return '';
+  const calc = ocCalcular(), hayParc = !!(parc && (parc.conMat.length || parc.sinMat.length)), hayDesc = !!(parc && parc.sinMat.length);
+  const hoy = matReadEditor() || [], mapa = new Map();
+  hoy.forEach(m => { const t = mapa.get(m.codigo); if (t) { t.cantidad = (Number(t.cantidad) || 0) + (Number(m.cantidad) || 0); t._n++; } else mapa.set(m.codigo, { ...m, _n: 1 }); });   // el formulario puede repetir un código (una línea por OC): se compara la suma
+  const filas = calc.map(l => {
+    const h = mapa.get(l.codigo); mapa.delete(l.codigo);
+    const prop = l.corresponde;
+    const est = !hoy.length ? '' : l.cero ? (h ? `Hoy: ${ocNum(h.cantidad)} (aquí debería quedar en 0)` : 'No se agrega') : !h ? 'Nueva' : Number(h.cantidad) !== prop ? `Hoy: ${ocNum(h.cantidad)}${h._n > 1 ? ` (${h._n} líneas)` : ''}` : (h._n > 1 ? `Igual (suma de ${h._n} líneas)` : 'Igual');
+    const celdaEnv = !hayParc ? '' : `<td class="num">${
+      l.det.length ? `${ocNum(l.conocido)} <span class="oc-src">${l.det.map(d => esc(d.po)).join(', ')}</span>` : (hayDesc ? '' : '—')}${
+      hayDesc ? `<div><input type="number" min="0" step="any" class="oc-in" data-cod="${esc(l.codigo)}" value="${l.escrito == null ? '' : l.escrito}" placeholder="?" aria-label="Enviado en parciales sin materiales registrados, ${esc(l.codigo)}"> ${l.sinDato ? '<span class="oc-tag oc-tag-w" title="El parcial no tiene materiales registrados: cantidad desconocida">⚠ sin dato</span>' : ''}</div>` : ''}</td>`;
+    const celdaCor = !hayParc ? `<td class="num">${ocNum(l.cantidad)}${l._repetida ? ' <span class="oc-tag" title="El código aparece varias veces (páginas u OC distintas): se sumó">suma</span>' : ''}</td>`
+      : `<td class="num"><b>${ocNum(prop)}</b> ${l.cero ? '<span class="oc-tag oc-tag-w">no se agrega</span>' : l.ajustada ? '<span class="oc-tag oc-tag-a">ajustada</span>' : ''}${l.exceso ? ' <span class="oc-tag oc-tag-w" title="Lo enviado supera la cantidad de la OC">excede la OC</span>' : ''}</td>`;
+    return `<tr class="${est.startsWith('Hoy') ? 'oc-diff' : ''}${l.cero ? ' oc-cero' : ''}"><td class="mono">${esc(l.codigo)}</td><td>${esc(l.descripcion)}</td>${hayParc ? `<td class="num">${ocNum(l.cantidad)}${l._repetida ? ' <span class="oc-tag" title="El código aparece varias veces (páginas u OC distintas): se sumó">suma</span>' : ''}</td>${celdaEnv}` : ''}${celdaCor}<td>${esc(l.unidad || '')}</td>${hoy.length ? `<td>${esc(est)}</td>` : ''}</tr>`;
+  }).join('');
+  const sobrantes = [...mapa.values()];
+  const nAdj = calc.filter(l => l.ajustada && !l.cero).length, nCero = calc.filter(l => l.cero).length, nSin = calc.filter(l => l.sinDato).length;
+  return `${hayParc ? `<p class="oc-msg">Se carga lo que corresponde a esta orden: <b>cantidad de la OC − enviado en parciales registrados</b>. ${nAdj} línea(s) con cantidad reducida${nCero ? `, ${nCero} en 0 (no se agrega${nCero > 1 ? 'n' : ''})` : ''}${nSin ? `; <b>⚠ ${nSin} sin dato</b> del parcial sin materiales (se cargan completas si no escribes nada)` : ''}.</p>` : ''}
+    <table class="mat-tbl"><thead><tr><th>Código SAP</th><th>Descripción</th>${hayParc ? '<th class="num">Cantidad OC</th><th class="num">Enviado en parciales</th><th class="num">Cantidad que corresponde</th>' : '<th class="num">Cantidad</th>'}<th>Unidad</th>${hoy.length ? '<th>Frente al formulario</th>' : ''}</tr></thead><tbody>${filas}</tbody></table>
+    ${sobrantes.length ? `<p class="oc-msg oc-warn">En el formulario hay ${sobrantes.length} línea(s) que no están en el PDF: ${sobrantes.map(m => esc(m.codigo)).join(', ')}.</p>` : ''}`;
+}
 function ocMostrar() {
   const { ocs, lineas } = OC.res, box = $('ocPreview');
   const poForm = ($('in_numero_po')?.value || '').trim();
@@ -273,25 +325,24 @@ function ocMostrar() {
   const parciales = ocParcialesRelacionados(esperadas.length ? esperadas : halladas, ocsCargadas);
   const porFila = [];
   parciales.forEach(p => { const g = porFila.find(x => x.r.id === p.r.id); if (g) { if (!g.ocs.includes(p.oc)) g.ocs.push(p.oc); g.dudosa = g.dudosa && p.dudosa; } else porFila.push({ ocs: [p.oc], r: p.r, dudosa: p.dudosa }); });
+  // Parciales que SE DESCUENTAN (no «dudosos»): con materiales registrados (cantidad conocida) o sin materiales (cantidad desconocida)
+  const matsDe = r => (Array.isArray(r.materiales) ? r.materiales : []).filter(m => m && (m.codigo || m.descripcion));
+  const descuentan = porFila.filter(p => !p.dudosa).map(p => ({ r: p.r, ocs: p.ocs, mats: matsDe(p.r) }));
+  OC.res.parc = { conMat: descuentan.filter(p => p.mats.some(m => m.codigo)), sinMat: descuentan.filter(p => !p.mats.some(m => m.codigo)) };
+  OC.res.manual = OC.res.manual || {};
   const parcialesHtml = porFila.map(({ ocs, r, dudosa }) => {
     const oc = ocs.join(', ');
-    const mats = (Array.isArray(r.materiales) ? r.materiales : []).filter(m => m && (m.codigo || m.descripcion));
+    const mats = matsDe(r);
     const det = [r.tipo_carga, estadoPor(r)].filter(Boolean).join(', ');
-    const items = mats.length
-      ? `Materiales registrados en ese parcial: ${mats.map(m => `${esc(m.codigo || '')} ${esc(m.descripcion || '')} × ${ocNum(m.cantidad)}${m.unidad ? ' ' + esc(m.unidad) : ''}`).join('; ')}.`
-      : 'Ese parcial no tiene materiales registrados en el tracker: revisa sus documentos para saber qué ítem llevó.';
-    const enPdf = mats.length ? lineas.filter(l => mats.some(m => m.codigo === l.codigo)).map(l => l.codigo) : [];
-    return `<p class="oc-msg oc-warn">⚠ La${ocs.length > 1 ? 's' : ''} OC ${esc(oc)} tiene${ocs.length > 1 ? 'n' : ''} ${dudosa ? 'otra fila aérea o express' : 'un parcial o envío aparte'} registrado en el tracker: <b>${esc(r.numero_po)}</b>${det ? ` (${esc(det)})` : ''}. No precargues como nuevo el ítem que salió en ese envío. ${items}${enPdf.length ? ` En este PDF aparece: ${enPdf.map(esc).join(', ')}.` : ''}</p>`;
+    const sinCod = mats.filter(m => !m.codigo);
+    const items = dudosa
+      ? 'No es claro que sea un parcial de esta OC, así que <b>no se descuenta nada</b> por esta fila.'
+      : mats.some(m => m.codigo)
+        ? `Lo que salió en ese envío se descuenta de la OC: ${mats.filter(m => m.codigo).map(m => `${esc(m.codigo)} ${esc(m.descripcion || '')} × ${ocNum(m.cantidad)}${m.unidad ? ' ' + esc(m.unidad) : ''}`).join('; ')}.${sinCod.length ? ` Hay ${sinCod.length} línea(s) del parcial sin código SAP que no se pueden descontar.` : ''}`
+        : '<b>Ese parcial no tiene materiales registrados en el tracker: no sé qué ítem ni cuánto llevó, y no lo adivino.</b> En la tabla, columna «Enviado en parciales», escribe lo que salió en ese envío si lo sabes; si lo dejas vacío no se descuenta nada y la línea queda ⚠ sin dato.';
+    const fuera = !dudosa && mats.some(m => m.codigo) ? mats.filter(m => m.codigo && !lineas.some(l => l.codigo === m.codigo)) : [];
+    return `<p class="oc-msg oc-warn">⚠ La${ocs.length > 1 ? 's' : ''} OC ${esc(oc)} tiene${ocs.length > 1 ? 'n' : ''} ${dudosa ? 'otra fila aérea o express' : 'un parcial o envío aparte'} registrado en el tracker: <b>${esc(r.numero_po)}</b>${det ? ` (${esc(det)})` : ''}. ${items}${fuera.length ? ` Ítems del parcial que no están en las OC leídas: ${fuera.map(m => esc(m.codigo)).join(', ')}.` : ''}</p>`;
   }).join('');
-  // comparación con lo que hay hoy en el editor
-  const hoy = matReadEditor() || [], mapa = new Map();
-  hoy.forEach(m => { const t = mapa.get(m.codigo); if (t) { t.cantidad = (Number(t.cantidad) || 0) + (Number(m.cantidad) || 0); t._n++; } else mapa.set(m.codigo, { ...m, _n: 1 }); });   // el formulario puede repetir un código (una línea por OC): se compara la suma
-  const filas = lineas.map(l => {
-    const h = mapa.get(l.codigo); mapa.delete(l.codigo);
-    const est = !hoy.length ? '' : !h ? 'Nueva' : Number(h.cantidad) !== l.cantidad ? `Hoy: ${ocNum(h.cantidad)}${h._n > 1 ? ` (${h._n} líneas)` : ''}` : (h._n > 1 ? `Igual (suma de ${h._n} líneas)` : 'Igual');
-    return `<tr class="${est.startsWith('Hoy') ? 'oc-diff' : ''}"><td class="mono">${esc(l.codigo)}</td><td>${esc(l.descripcion)}</td><td class="num">${ocNum(l.cantidad)}${l._repetida ? ' <span class="oc-tag" title="El código aparece varias veces (páginas u OC distintas): se sumó">suma</span>' : ''}</td><td>${esc(l.unidad || '')}</td><td>${esc(est)}</td></tr>`;
-  }).join('');
-  const sobrantes = [...mapa.values()];
   const entregas = ocs.map(o => ({ po: o.po || o.archivo, f: o.entrega })).filter(x => x.f);
   const actual = parseFecha($('in_eta_segun_oc')?.value);
   const sorted = [...new Set(entregas.map(x => x.f))].sort(), prop = sorted[0] || null;
@@ -315,11 +366,10 @@ function ocMostrar() {
     <div class="oc-prev-h">OC leída${ocs.length > 1 ? 's' : ''}: ${ocs.map(o => `<b>${esc(o.po || '¿?')}</b> (${o.lineas.length} línea${o.lineas.length === 1 ? '' : 's'}, ${o.paginas} pág.)`).join(', ')}</div>
     ${avisos.map(a => `<p class="oc-msg oc-warn">⚠ ${esc(a)}</p>`).join('')}
     ${parcialesHtml}
-    ${lineas.length ? `<table class="mat-tbl"><thead><tr><th>Código SAP</th><th>Descripción</th><th class="num">Cantidad</th><th>Unidad</th>${hoy.length ? '<th>Frente al formulario</th>' : ''}</tr></thead><tbody>${filas}</tbody></table>` : ''}
-    ${sobrantes.length ? `<p class="oc-msg oc-warn">En el formulario hay ${sobrantes.length} línea(s) que no están en el PDF: ${sobrantes.map(m => esc(m.codigo)).join(', ')}.</p>` : ''}
+    <div id="ocTabla">${ocTablaHtml()}</div>
     ${etaHtml}
-    ${lineas.length && hoy.length ? `<div class="oc-mode"><label><input type="radio" name="ocModo" value="reemplazar" checked> Reemplazar las ${hoy.length} línea(s) actuales</label> <label><input type="radio" name="ocModo" value="agregar"> Agregar a las actuales</label></div>` : ''}
-    <div class="oc-actions"><button type="button" class="oc-btn oc-primary" id="btnOcApply" ${lineas.length || entregas.length ? '' : 'disabled'}>Precargar en el formulario</button>
+    ${lineas.length && (matReadEditor() || []).length ? `<div class="oc-mode"><label><input type="radio" name="ocModo" value="reemplazar" checked> Reemplazar las ${(matReadEditor() || []).length} línea(s) actuales</label> <label><input type="radio" name="ocModo" value="agregar"> Agregar a las actuales</label></div>` : ''}
+    <div class="oc-actions"><button type="button" class="oc-btn oc-primary" id="btnOcApply" ${ocLineasFinales().length || entregas.length ? '' : 'disabled'}>Precargar en el formulario</button>
       <button type="button" class="oc-btn" id="btnOcCancel">Descartar</button><span class="oc-note">Nada se guarda todavía: después de precargar, revisa y usa «${esc($('btnSaveLabel')?.textContent || 'Guardar')}».</span></div></div>`;
   OC.res.prop = prop;
 }
@@ -353,13 +403,14 @@ function ocParcialesRelacionados(ocs, ocsCargadas = new Set()) {
   return out.filter(({ oc, r }) => { const key = oc + '|' + r.id; if (visto.has(key)) return false; visto.add(key); return true; });
 }
 function ocAplicar() {
-  const { lineas, prop, etaAplicable } = OC.res, resumen = [];
-  if (lineas.length) {
+  const { prop, etaAplicable } = OC.res, resumen = [], calc = ocCalcular(), lineas = ocLineasFinales();
+  if (calc.length) {
     const modo = document.querySelector('input[name="ocModo"]:checked')?.value || 'reemplazar';
     const base = modo === 'agregar' ? (matReadEditor() || []) : [];
     matSetEditor([...base, ...lineas.map(({ codigo, descripcion, cantidad, unidad }) => ({ codigo, descripcion, cantidad, unidad }))]);
     document.querySelectorAll('#in_materiales .mat-rows .mat-row').forEach((el, i) => el.classList.toggle('mat-row-oc', i >= base.length));
-    resumen.push(`${lineas.length} línea(s) de materiales`);
+    const nAdj = calc.filter(l => l.ajustada && !l.cero).length, nCero = calc.filter(l => l.cero).length, nSin = calc.filter(l => l.sinDato).length;
+    resumen.push(`${lineas.length} línea(s) de materiales${nAdj ? `, ${nAdj} con cantidad ajustada por parciales` : ''}${nCero ? `, ${nCero} omitida(s) por quedar en 0` : ''}${nSin ? `, ⚠ ${nSin} sin dato del parcial (cargadas completas)` : ''}`);
   }
   if (etaAplicable && $('ocEtaChk')?.checked && prop) { const el = $('in_eta_segun_oc'); el.value = fdate(prop); el.classList.add('oc-filled'); resumen.push('ETA según OC ' + fdate(prop)); }
   $('ocPreview').innerHTML = `<p class="oc-msg oc-ok">✔ Precargado: ${esc(resumen.join(' y ') || 'nada')}. Está marcado en el formulario; revísalo y guarda. <b>Aún no se ha guardado nada.</b></p>`;
