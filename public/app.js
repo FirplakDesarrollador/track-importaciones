@@ -267,6 +267,18 @@ function ocMostrar() {
     if (sobran.length) avisos.unshift(`El PDF es de la OC ${sobran.join(', ')} y esta PO es «${poForm}». Verifica que sea el archivo correcto.`);
     if (faltan.length) avisos.push(`Para «${poForm}» faltan las OC ${faltan.join(', ')}: lo cargado es solo una parte de los materiales.`);
   } else if (!poForm) avisos.push(`Aún no hay # PO en el formulario (OC leída: ${halladas.join(', ') || '—'}).`);
+  // aviso: la OC tiene un parcial / envío aparte registrado en el tracker (p. ej. «1864-1 PARCIAL»)
+  const ocsCargadas = new Set(halladas);
+  const parciales = ocParcialesRelacionados([...new Set([...halladas, ...esperadas])], ocsCargadas);
+  const parcialesHtml = parciales.map(({ oc, r, dudosa }) => {
+    const mats = (Array.isArray(r.materiales) ? r.materiales : []).filter(m => m && (m.codigo || m.descripcion));
+    const det = [r.tipo_carga, estadoPor(r)].filter(Boolean).join(', ');
+    const items = mats.length
+      ? `Materiales registrados en ese parcial: ${mats.map(m => `${esc(m.codigo || '')} ${esc(m.descripcion || '')} × ${ocNum(m.cantidad)}${m.unidad ? ' ' + esc(m.unidad) : ''}`).join('; ')}.`
+      : 'Ese parcial no tiene materiales registrados en el tracker: revisa sus documentos para saber qué ítem llevó.';
+    const enPdf = mats.length ? lineas.filter(l => mats.some(m => m.codigo === l.codigo)).map(l => l.codigo) : [];
+    return `<p class="oc-msg oc-warn">⚠ La OC ${esc(oc)} tiene ${dudosa ? 'otra fila aérea o express' : 'un parcial o envío aparte'} registrado en el tracker: <b>${esc(r.numero_po)}</b>${det ? ` (${esc(det)})` : ''}. No precargues como nuevo el ítem que salió en ese envío. ${items}${enPdf.length ? ` En este PDF aparece: ${enPdf.map(esc).join(', ')}.` : ''}</p>`;
+  }).join('');
   // comparación con lo que hay hoy en el editor
   const hoy = matReadEditor() || [], mapa = new Map();
   hoy.forEach(m => { const t = mapa.get(m.codigo); if (t) { t.cantidad = (Number(t.cantidad) || 0) + (Number(m.cantidad) || 0); t._n++; } else mapa.set(m.codigo, { ...m, _n: 1 }); });   // el formulario puede repetir un código (una línea por OC): se compara la suma
@@ -298,6 +310,7 @@ function ocMostrar() {
   box.innerHTML = `<div class="oc-prev">
     <div class="oc-prev-h">OC leída${ocs.length > 1 ? 's' : ''}: ${ocs.map(o => `<b>${esc(o.po || '¿?')}</b> (${o.lineas.length} línea${o.lineas.length === 1 ? '' : 's'}, ${o.paginas} pág.)`).join(', ')}</div>
     ${avisos.map(a => `<p class="oc-msg oc-warn">⚠ ${esc(a)}</p>`).join('')}
+    ${parcialesHtml}
     ${lineas.length ? `<table class="mat-tbl"><thead><tr><th>Código SAP</th><th>Descripción</th><th class="num">Cantidad</th><th>Unidad</th>${hoy.length ? '<th>Frente al formulario</th>' : ''}</tr></thead><tbody>${filas}</tbody></table>` : ''}
     ${sobrantes.length ? `<p class="oc-msg oc-warn">En el formulario hay ${sobrantes.length} línea(s) que no están en el PDF: ${sobrantes.map(m => esc(m.codigo)).join(', ')}.</p>` : ''}
     ${etaHtml}
@@ -305,6 +318,33 @@ function ocMostrar() {
     <div class="oc-actions"><button type="button" class="oc-btn oc-primary" id="btnOcApply" ${lineas.length || entregas.length ? '' : 'disabled'}>Precargar en el formulario</button>
       <button type="button" class="oc-btn" id="btnOcCancel">Descartar</button><span class="oc-note">Nada se guarda todavía: después de precargar, revisa y usa «${esc($('btnSaveLabel')?.textContent || 'Guardar')}».</span></div></div>`;
   OC.res.prop = prop;
+}
+// Parciales o envíos aparte registrados en el tracker para una OC.
+// Se consideran parciales las filas cuyo # PO: es «N-k» con k de 1 o 2 dígitos (1864-1 PARCIAL, 1913-2 EXPRESS, 1898-1),
+// o contiene PARCIAL / ENVÍO (1780-1795-1811 PARCIAL, 1866-1876 ENVIO 2), o es «N EXPRESS» / «N AIR» (1934 EXPRESS).
+// Una fila conjunta de varias OC de 4 dígitos (1864-1870, 1930-1934) no se toma como parcial.
+function ocEsParcial(nombre) {
+  const s = String(nombre || '').trim();
+  if (/parcial/i.test(s) || /\benv[ií]o\b/i.test(s)) return true;
+  if (/^\d{4}-\d{1,2}(\s|$|\/)/.test(s)) return true;
+  if (/^\d{4}\s*-?\s*(EXPRESS|AIR|A[EÉ]REA?|COURIER)\b/i.test(s)) return true;   // «1934 EXPRESS»
+  if (/^\d{4}(-\d{4})+\s+(EXPRESS|AIR|A[EÉ]REA?)\s*$/i.test(s)) return true;      // «1859-1876 AIR», «1877-1894 AIR»
+  return false;
+}
+// Fila aparte cuya carga es aérea o express: puede ser un envío separado de esa OC aunque el nombre no diga «parcial».
+const ocCargaAerea = r => ['air', 'express'].includes(String(r.tipo_carga || '').trim().toLowerCase());
+function ocParcialesRelacionados(ocs, ocsCargadas = new Set()) {
+  const out = [], visto = new Set();
+  for (const oc of ocs) for (const r of (S.rows || [])) {
+    if (S.editing && r.id === S.editing.id) continue;
+    const nums = OC.parser ? OC.parser.numerosDePO(r.numero_po) : [];
+    if (!nums.includes(oc)) continue;
+    // aparte por tipo de carga: solo si su # PO es la OC sola (o la OC + EXPRESS/AIR), no una fila conjunta de varias OC
+    const solaAerea = ocCargaAerea(r) && nums.length === 1 && ocsCargadas.has(oc);
+    if (!ocEsParcial(r.numero_po) && !solaAerea) continue;
+    out.push({ oc, r, dudosa: !ocEsParcial(r.numero_po) });
+  }
+  return out.filter(({ oc, r }) => { const key = oc + '|' + r.id; if (visto.has(key)) return false; visto.add(key); return true; });
 }
 function ocAplicar() {
   const { lineas, prop, etaAplicable } = OC.res, resumen = [];
