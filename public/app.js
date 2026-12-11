@@ -168,7 +168,7 @@ function etaCalculada(o, pais) {
   if (dias === undefined) return { fecha: null, motivo: `Sin regla acordada para ${o.tipo_carga} · ${pais}: no se calcula.` };
   // Canadá: normalmente Express (+8, todos los países). Air Canadá sale desde Miami: +10, contando desde la fecha_embarque registrada (aclaración de Catalina, 11/12/2026).
   const airCanada = o.tipo_carga === 'Air' && k === 'canada';
-  const nota = (k === 'canada' && !airCanada) ? 'Canadá: Catalina indicó contar desde la salida de Miami; el tracker no guarda esa fecha, se usa la fecha de embarque (por confirmar).' : '';
+  const nota = '';   // Canadá Express: embarque + 8 d como Express de cualquier país, sin pasar por Miami (Catalina, 11/12/2026): sin aviso.
   return { fecha: sumarDias(o.fecha_embarque, dias), dias, regla: airCanada ? 'Air Canadá (sale de Miami)' : `${o.tipo_carga}${reglas['*'] !== undefined ? ' (todos los países)' : ' · ' + pais}`, nota };
 }
 const etaCalcDe = r => etaCalculada(r, r.pais);
