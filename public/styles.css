@@ -107,3 +107,7 @@ tr.cons-sel{background:#eef2ff}tr.cons-oculta{opacity:.6}
 .pago-po{position:absolute;right:40px;top:-9px;font-size:10px;font-weight:700;background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;border-radius:6px;padding:0 5px}
 .cons-emb{background:#f8fafc;border:1px solid #e2e8f0;border-radius:.6rem;padding:.6rem .8rem}
 @media (max-width:760px){.pago-row{grid-template-columns:1fr 1fr}.pago-head{display:none}}
+.pago-po-linea{border:1px solid #e2e8f0;border-radius:.6rem;padding:.5rem .7rem;background:#fff}
+.fact-alerta{background:#fff7ed;border-color:#fdba74;color:#9a3412}
+.fact-chip{background:#fff7ed;color:#9a3412;border-color:#fdba74}
+.fact-revisar{background:#f8fafc;color:#334155;border-color:#cbd5e1}

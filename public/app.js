@@ -79,11 +79,36 @@ function parseCondicion(txt) {
 const BL_DIAS = 20;   // saldo a los 20 días del BL; BL = fecha_embarque (el tracker no tiene columna de BL)
 // Alertas de pago. nivel: 'roja' | 'aviso' | 'info'. Sin alerta si la PO está Terminada/Cancelada o la condición es crédito, factoring, tarjeta o vacía.
 function pagoAlertas(r) {
-  const est = estadoPor(r), res = { items: [], top: null, cond: null, venc: null };
+  const orig = originalesDe(r);
+  if (orig.length) return pagoAlertasConsolidada(r, orig);
+  return pagoAlertasBase(r, pagosReg(r), estadoPor(r));
+}
+// Originales de una PO consolidada: las que quedaron marcadas «Consolidada en <número de esta PO>» (no se borran, solo se ocultan).
+function originalesDe(r) {
+  const n = String(r?.numero_po || '').trim().toLowerCase(); if (!n || typeof S === 'undefined' || !S.todas) return [];
+  return S.todas.filter(o => o.id !== r.id && esConsolidada(o) && String(o.consolidada_con).trim().slice(CONS_PREF.length).split(' | ')[0].trim().toLowerCase() === n);
+}
+// Consolidada: las alertas de pago se calculan por cada PO original, con la condición de pago de esa original y solo los pagos del registro que llevan su PO.
+function pagoAlertasConsolidada(r, orig) {
+  const est = estadoPor(r), reg = pagosReg(r), porPo = [];
+  const nums = new Set(orig.map(o => String(o.numero_po).trim()));
+  orig.forEach(o => {
+    const regO = reg.filter(p => String(p.po || '').trim() === String(o.numero_po).trim());
+    const a = pagoAlertasBase({ ...r, condicion_pago: o.condicion_pago }, regO, est);
+    porPo.push({ po: String(o.numero_po).trim(), condicion_pago: o.condicion_pago, pagos: regO.length, ...a });
+  });
+  const sueltos = reg.filter(p => !nums.has(String(p.po || '').trim()));
+  const items = porPo.flatMap(x => x.items.map(i => ({ ...i, po: x.po })));
+  const rank = { roja: 3, aviso: 2, info: 1 };
+  const tops = porPo.map(x => x.top).filter(Boolean).sort((a, b) => rank[b] - rank[a]);
+  return { items, top: tops[0] || null, cond: null, venc: null, porPo, sueltos, consolidada: true };
+}
+function pagoAlertasBase(r, reg, est) {
+  const res = { items: [], top: null, cond: null, venc: null };
   if (CERRADOS.includes(est)) return res;
   const c = parseCondicion(r.condicion_pago); if (!c) return res;
   res.cond = c;
-  const reg = pagosReg(r), tiene = con => reg.some(p => p.concepto === con);
+  const tiene = con => reg.some(p => p.concepto === con);
   const emb = !!r.fecha_embarque || est !== 'En producción';
   const add = (nivel, txt) => res.items.push({ nivel, txt });
   const saldoBL = (con, pct) => {
@@ -112,6 +137,7 @@ function pagoAlertas(r) {
 const PAGO_CHIP = { roja: 'bg-rose-50 text-rose-800 border-rose-300', aviso: 'bg-amber-50 text-amber-800 border-amber-300' };
 function pagoChip(r) {
   const a = r._pago || pagoAlertas(r), it = a.items.find(x => x.nivel === a.top); if (!it) return '';
+  if (a.consolidada) { const n = a.porPo.filter(x => x.top).length; return `<span class="px-1.5 py-0.5 rounded border text-xs font-semibold ${PAGO_CHIP[a.top]}" title="${esc(a.items.filter(x => x.nivel !== 'info').map(x => 'PO ' + x.po + ': ' + x.txt).join(' · '))}">${a.top === 'roja' ? '⚠' : '•'} Pago: ${n} PO${n > 1 ? 's' : ''} con alerta</span>`; }
   return `<span class="px-1.5 py-0.5 rounded border text-xs font-semibold ${PAGO_CHIP[a.top]}" title="${esc(it.txt)}">${a.top === 'roja' ? '⚠' : '•'} ${esc(it.txt.replace(/\.$/, '').replace(/ \(.*\)$/, ''))}</span>`;
 }
 
@@ -121,12 +147,25 @@ function facturaDe(r) {
     estado: (r.factura_radicada || r.factura_radicada_fecha) ? 'hecho' : (r.fecha_llegada_firplak ? 'revisar' : 'pendiente'),
     nota: r.factura_radicada && !r.factura_radicada_fecha ? 'Radicada (sin fecha registrada)' : r.factura_radicada_fecha && !r.factura_radicada ? 'Radicada según contabilidad; la casilla «Factura radicada» sigue en No' : '' };
 }
+// Alerta de factura: la PO ya está embarcada (fecha de embarque o en tránsito o después), no está Terminada/Cancelada y «Factura radicada» dice No.
+// Vacío/null: no se alerta (no hay ninguno hoy; la columna es verdadero/falso). No + fecha de radicación puesta por contabilidad: no se alerta y se muestra como «revisar la casilla».
+function facturaAlerta(r) {
+  const est = estadoPor(r);
+  if (CERRADOS.includes(est)) return null;
+  const emb = !!r.fecha_embarque || est !== 'En producción';
+  if (!emb) return null;
+  if (r.factura_radicada !== false) return null;
+  if (r.factura_radicada_fecha) return { nivel: 'revisar', txt: `«Factura radicada» dice No, pero contabilidad registró la fecha ${fdate(r.factura_radicada_fecha)}: revisa la casilla.` };
+  return { nivel: 'alerta', txt: 'Factura aún no radicada' };
+}
+const FACT_CHIP = 'fact-chip';
 const PAGO_TXT = { hecho: 'Hecho', pendiente: 'Pendiente', revisar: 'Revisar', na: 'No aplica' };
 const PAGO_CLS = { hecho: 'bg-emerald-50 text-emerald-800 border-emerald-200', pendiente: 'bg-slate-50 text-slate-700 border-slate-200',
   revisar: 'bg-amber-50 text-amber-800 border-amber-200', na: 'bg-white text-slate-600 border-slate-200' };
 function pagosMini(r) {
-  const f = facturaDe(r);
-  return `<div class="mt-1 flex flex-wrap gap-1">${pagoChip(r)}<span class="px-1.5 py-0.5 rounded border text-xs font-semibold ${PAGO_CLS[f.estado]}" title="Factura radicada: ${PAGO_TXT[f.estado]}${f.fecha ? ' · ' + fdate(f.fecha) : ''}">F ${f.estado === 'hecho' ? '✓' : f.estado === 'revisar' ? '!' : '·'}</span></div>`;
+  const f = facturaDe(r), fa = r._factura !== undefined ? r._factura : facturaAlerta(r);
+  const chipF = fa ? `<span class="px-1.5 py-0.5 rounded border text-xs font-semibold ${fa.nivel === 'alerta' ? FACT_CHIP : 'fact-revisar'}" title="${esc(fa.txt)}">${fa.nivel === 'alerta' ? '▤ Factura aún no radicada' : '▤ Revisar casilla de factura'}</span>` : '';
+  return `<div class="mt-1 flex flex-wrap gap-1">${pagoChip(r)}${chipF}<span class="px-1.5 py-0.5 rounded border text-xs font-semibold ${PAGO_CLS[f.estado]}" title="Factura radicada: ${PAGO_TXT[f.estado]}${f.fecha ? ' · ' + fdate(f.fecha) : ''}">F ${f.estado === 'hecho' ? '✓' : f.estado === 'revisar' ? '!' : '·'}</span></div>`;
 }
 function pagosTablaHtml(lista) {
   if (!lista.length) return '<p class="text-sm text-slate-600">Sin pagos registrados.</p>';
@@ -134,16 +173,29 @@ function pagosTablaHtml(lista) {
   return `<table class="ktbl"><thead><tr><th>Fecha</th><th>Concepto</th><th class="n">Valor</th><th>PO</th><th>Nota</th></tr></thead><tbody>${ord.map(p =>
     `<tr><td class="whitespace-nowrap">${p.fecha ? fdate(p.fecha) : '—'}</td><td>${esc(p.concepto || '—')}</td><td class="n">${esc(pagoValTxt(p) || '—')}</td><td>${esc(p.po || '')}</td><td>${esc(p.nota || '')}${p.fuente && p.fuente !== 'manual' ? ` <span class="text-xs text-slate-500">(${esc(fuenteTxt(p.fuente))})</span>` : ''}</td></tr>`).join('')}</tbody></table>`;
 }
+const AL_CLS = { roja: 'bg-rose-50 border-rose-300 text-rose-900', aviso: 'bg-amber-50 border-amber-300 text-amber-900', info: 'bg-slate-50 border-slate-200 text-slate-700' };
+const AL_ICO = { roja: '⚠ Alerta', aviso: '• Aviso', info: 'Info' };
+const alItemsHtml = items => `<div class="space-y-1.5">${items.map(x => `<div class="p-2.5 rounded-lg border text-sm ${AL_CLS[x.nivel]}"><b>${AL_ICO[x.nivel]}:</b> ${esc(x.txt)}</div>`).join('')}</div>`;
+function condTxt(cond) { const c = parseCondicion(cond); return `${esc(cond || '—')}${c ? ` — ${esc(c.desc)}` : ''}`; }
 function renderPagos(r) {
-  const a = r._pago || pagoAlertas(r), f = facturaDe(r);
-  const cls = { roja: 'bg-rose-50 border-rose-300 text-rose-900', aviso: 'bg-amber-50 border-amber-300 text-amber-900', info: 'bg-slate-50 border-slate-200 text-slate-700' };
-  const ico = { roja: '⚠ Alerta', aviso: '• Aviso', info: 'Info' };
-  $('pagos').innerHTML = `
-    <div class="text-sm text-slate-700 mb-2"><b>Condición de pago:</b> ${esc(r.condicion_pago || '—')}${a.cond ? ` — ${esc(a.cond.desc)}` : CERRADOS.includes(r._estado) ? '' : ' — sin alertas de pago para esta condición'}</div>
-    ${a.items.length ? `<div class="space-y-1.5 mb-3">${a.items.map(x => `<div class="p-2.5 rounded-lg border text-sm ${cls[x.nivel]}"><b>${ico[x.nivel]}:</b> ${esc(x.txt)}</div>`).join('')}</div>` : ''}
-    ${a.cond && a.cond.bl && a.venc ? `<div class="text-xs text-slate-600 mb-2">Vencimiento del saldo: <b>${fdate(a.venc)}</b> (fecha de embarque ${fdate(r.fecha_embarque)} + ${BL_DIAS} d; el tracker toma el embarque como fecha del BL).</div>` : ''}
-    ${pagosTablaHtml(pagosReg(r))}
-    <div class="mt-3 p-3 rounded-xl border ${PAGO_CLS[f.estado]} text-sm"><b>Factura radicada:</b> ${PAGO_TXT[f.estado]}${f.fecha ? ' · ' + fdate(f.fecha) : ''}${f.nota ? `<div class="text-xs text-slate-600">${esc(f.nota)}</div>` : ''}${f.estado === 'revisar' ? '<div class="text-xs text-amber-800">La mercancía ya llegó y la factura no figura radicada.</div>' : ''}${f.fuente ? `<div class="text-xs text-slate-600">Fuente: ${esc(fuenteTxt(f.fuente))}</div>` : ''}</div>`;
+  const a = r._pago || pagoAlertas(r), f = facturaDe(r), fa = r._factura !== undefined ? r._factura : facturaAlerta(r);
+  let cab;
+  if (a.consolidada) {
+    cab = `<div class="text-sm text-slate-700 mb-2"><b>PO consolidada:</b> las alertas de pago se calculan por cada PO original, con la condición de pago de cada una y los pagos del registro que llevan su número.</div>
+      <div class="space-y-2 mb-3">${a.porPo.map(x => `<div class="pago-po-linea">
+        <div class="text-sm font-semibold text-slate-800">PO ${esc(x.po)} · <span class="font-normal">Condición: ${condTxt(x.condicion_pago)}</span>${x.pagos ? ` <span class="font-normal text-xs text-slate-500">· ${x.pagos} pago${x.pagos > 1 ? 's' : ''} registrado${x.pagos > 1 ? 's' : ''}</span>` : ' <span class="font-normal text-xs text-slate-500">· sin pagos registrados</span>'}</div>
+        ${x.items.length ? `<div class="mt-1">${alItemsHtml(x.items)}</div>` : `<div class="text-xs text-slate-600 mt-0.5">${CERRADOS.includes(r._estado) ? 'Sin alertas (PO terminada o cancelada).' : parseCondicion(x.condicion_pago) ? 'Sin alertas de pago.' : 'Sin alertas de pago para esta condición.'}</div>`}
+        ${x.cond && x.cond.bl && x.venc ? `<div class="text-xs text-slate-600 mt-1">Vencimiento del saldo: <b>${fdate(x.venc)}</b> (fecha de embarque ${fdate(r.fecha_embarque)} + ${BL_DIAS} d).</div>` : ''}
+      </div>`).join('')}</div>
+      ${a.sueltos.length ? `<div class="text-xs text-amber-800 mb-2">${a.sueltos.length} pago(s) del registro no llevan el número de una PO original y no se cuentan en ninguna línea.</div>` : ''}`;
+  } else {
+    cab = `<div class="text-sm text-slate-700 mb-2"><b>Condición de pago:</b> ${condTxt(r.condicion_pago)}${!a.cond && !CERRADOS.includes(r._estado) ? ' — sin alertas de pago para esta condición' : ''}</div>
+    ${a.items.length ? `<div class="mb-3">${alItemsHtml(a.items)}</div>` : ''}
+    ${a.cond && a.cond.bl && a.venc ? `<div class="text-xs text-slate-600 mb-2">Vencimiento del saldo: <b>${fdate(a.venc)}</b> (fecha de embarque ${fdate(r.fecha_embarque)} + ${BL_DIAS} d; el tracker toma el embarque como fecha del BL).</div>` : ''}`;
+  }
+  const faHtml = fa ? `<div class="mt-2 p-2.5 rounded-lg border text-sm ${fa.nivel === 'alerta' ? 'fact-alerta' : 'bg-slate-50 border-slate-200 text-slate-700'}"><b>${fa.nivel === 'alerta' ? '▤ Alerta:' : '▤ Revisar:'}</b> ${esc(fa.txt)}</div>` : '';
+  $('pagos').innerHTML = cab + pagosTablaHtml(pagosReg(r)) +
+    `<div class="mt-3 p-3 rounded-xl border ${PAGO_CLS[f.estado]} text-sm"><b>Factura radicada:</b> ${PAGO_TXT[f.estado]}${f.fecha ? ' · ' + fdate(f.fecha) : ''}${f.nota ? `<div class="text-xs text-slate-600">${esc(f.nota)}</div>` : ''}${f.estado === 'revisar' ? '<div class="text-xs text-amber-800">La mercancía ya llegó y la factura no figura radicada.</div>' : ''}${f.fuente ? `<div class="text-xs text-slate-600">Fuente: ${esc(fuenteTxt(f.fuente))}</div>` : ''}</div>` + faHtml;
 }
 const LEGACY_LABELS = { anticipo1_fecha_pago: 'Anticipo 1 · fecha de pago (campo anterior)', anticipo2_momento: 'Anticipo 2 · momento (campo anterior)', anticipo2_fecha_pago: 'Anticipo 2 · fecha de pago (campo anterior)' };
 const CAMPO_NOMBRE = k => (FIELDS.find(f => f.k === k) || { label: LEGACY_LABELS[k] || k }).label;
@@ -689,7 +741,8 @@ async function loadAll() {
       api('responsables?select=id,nombre,activo&order=nombre.asc'),
     ]);
     // Las originales ya consolidadas (consolidada_con = «Consolidada en N») no se borran: salen de la lista activa y de las cifras. S.todas las conserva.
-    S.todas = (rows || []).map(r => ({ ...r, _estado: estadoPor(r), _venc: vencidaPor(r), _est: evaluarEstancamiento(r), _cons: esConsolidada(r), _pago: pagoAlertas(r) }));
+    S.todas = (rows || []).map(r => ({ ...r, _estado: estadoPor(r), _venc: vencidaPor(r), _est: evaluarEstancamiento(r), _cons: esConsolidada(r) }));
+    S.todas.forEach(r => { r._pago = pagoAlertas(r); r._factura = facturaAlerta(r); });
     S.rows = S.todas.filter(r => !r._cons);
     S.sel = new Set([...S.sel].filter(id => S.rows.some(r => r.id === id)));
     S.responsables = (resp || []).filter(r => r.activo !== false);
