@@ -109,3 +109,4 @@ create or replace view public.v_importaciones_metricas as
    FROM importaciones i
      JOIN proveedores_impo p ON p.id = i.proveedor_id
      LEFT JOIN responsables r ON r.id = i.responsable_id;
+alter view public.v_importaciones_metricas set (security_invoker = on);   -- CREATE OR REPLACE VIEW quita la opcion; se restablece
