@@ -49,6 +49,114 @@ const HITOS = FIELDS.filter(f => f.hito);
 const CON_FUENTE = [...HITOS.map(h => h.k), 'factura_radicada_fecha'];
 const fuenteTxt = f => !f ? '' : f === 'manual' ? 'Registro manual' : f.startsWith('correo:') ? 'Correo' : f.startsWith('aduanimex:') ? 'Reporte Aduanimex' : f.startsWith('appcontabilidad:') ? 'App de contabilidad (radicado ' + f.slice(16) + ')' : f === 'regla_liquidacion' ? 'Regla: igual a la liquidación' : f === 'regla_llegada+1habil' ? 'Regla: día hábil siguiente a la llegada' : f;
 
+
+// ------------------------------------------------------------------ ficha nueva (paso 4: rediseño visual; no agrega ni quita datos)
+const FLD = k => FIELDS.find(f => f.k === k);
+function fldHtml(k, r, label) {
+  const f = FLD(k);
+  return `<div class="fld"><div class="k">${esc(label || f.label)}</div><div class="v">${fieldDisplay(f, r)}</div></div>`;
+}
+function fldVacio(k, r) {
+  const v = r[k];
+  if (k === 'materiales') return !matList(r).length;
+  if (k === 'factura_radicada') return false;                       // «No» es un dato
+  if (k === 'leadtime_real_dias') return v == null;
+  return v === null || v === undefined || String(v).trim() === '';
+}
+// Grupo de campos: los que tienen dato se muestran; los vacíos se agrupan al final en «Sin datos».
+function grupoCampos(keys, r, cols) {
+  const con = keys.filter(k => !fldVacio(k, r)), sin = keys.filter(k => fldVacio(k, r));
+  return (con.length ? `<div class="d-grid ${cols || ''}">${con.map(k => fldHtml(k, r)).join('')}</div>` : '<p class="text-sm text-slate-600">Sin datos registrados.</p>')
+    + (sin.length ? `<details class="d-sin"><summary>Sin datos (${sin.length})</summary><div class="text-xs text-slate-600 mt-1">${sin.map(k => esc(FLD(k).label)).join(' · ')}</div></details>` : '');
+}
+// Solo se marca «Parcial» cuando el número lo dice («1864-1 PARCIAL»). Un número como 1930-1934 no indica si es parcial o consolidada, así que no se marca.
+function tipoPo(r) {
+  const orig = originalesDe(r);
+  if (orig.length) return { tipo: 'consolidada', txt: `Consolidada de ${orig.length} POs: ${orig.map(o => o.numero_po).join(', ')}` };
+  if (esConsolidada(r)) return { tipo: 'original', txt: String(r.consolidada_con) };
+  if (/parcial/i.test(String(r.numero_po))) return { tipo: 'parcial', txt: 'Parcial' };
+  return null;
+}
+function chipsAlertasHtml(r) {
+  const out = [], a = r._pago || pagoAlertas(r);
+  if (a.consolidada) a.porPo.forEach(x => x.items.filter(i => i.nivel !== 'info').forEach(i => out.push(`<span class="d-chip ${i.nivel === 'roja' ? 'roja' : 'aviso'}">${i.nivel === 'roja' ? '⚠' : '•'} PO ${esc(x.po)}: ${esc(i.txt.replace(/\.$/, ''))}</span>`)));
+  else a.items.filter(i => i.nivel !== 'info').forEach(i => out.push(`<span class="d-chip ${i.nivel === 'roja' ? 'roja' : 'aviso'}">${i.nivel === 'roja' ? '⚠' : '•'} ${esc(i.txt.replace(/\.$/, ''))}</span>`));
+  const fa = r._factura !== undefined ? r._factura : facturaAlerta(r);
+  if (fa) out.push(`<span class="d-chip ${fa.nivel === 'alerta' ? 'factura' : 'gris'}" title="${esc(fa.txt)}">▤ ${fa.nivel === 'alerta' ? 'Factura aún no radicada' : 'Revisar casilla de factura'}</span>`);
+  if (r._venc) out.push('<span class="d-chip roja">ETA vencida</span>');
+  return { html: out.join(''), n: out.length };
+}
+const D_OPEN = {};   // recuerda qué secciones abrió/cerró el usuario en esta visita a la ficha
+function seccionHtml(id, titulo, cuerpo, abierta, badge) {
+  return `<details class="d-sec" data-sec="${id}"${abierta ? ' open' : ''}><summary><span class="d-sec-t">${esc(titulo)}</span>${badge || ''}</summary><div class="d-sec-b" id="dsec_${id}">${cuerpo}</div></details>`;
+}
+function renderFichaNueva(r) {
+  // ---- fechas grandes
+  const emb = r.fecha_embarque ? fdate(r.fecha_embarque) : null;
+  const etaHtml = (r.eta_estimada_fpk || etaCalcDe(r).fecha) ? etaDetalleHtml(r) : null;
+  $('dFechasClave').innerHTML = `
+    <div class="d-fecha"><div class="d-fecha-k">Fecha de embarque</div><div class="d-fecha-v ${emb ? '' : 'sin'}">${emb || 'sin fecha'}</div></div>
+    <div class="d-fecha"><div class="d-fecha-k">Fecha estimada de llegada (ETA Firplak)</div><div class="d-fecha-v eta ${etaHtml ? '' : 'sin'}">${etaHtml || 'sin fecha'}</div>
+      <div class="d-fecha-sub">ETA según OC: <b>${r.eta_segun_oc ? fdate(r.eta_segun_oc) : 'sin fecha'}</b></div></div>`;
+  // ---- resumen corto
+  const val = k => fldVacio(k, r) ? '<span class="text-slate-500 font-normal">sin dato</span>' : fieldDisplay(FLD(k), r);
+  $('dResumen').innerHTML = [['tipo_carga', 'Tipo de carga'], ['valor_po', 'Valor PO'], ['condicion_pago', 'Condición de pago'], ['responsable_id', 'Responsable']]
+    .map(([k, l]) => `<div class="d-res-i"><span class="d-res-k">${l}</span><span class="d-res-v">${val(k)}</span></div>`).join('');
+  const tp = tipoPo(r); $('dTipoPo').innerHTML = tp ? `<span class="d-chip tipo" title="${esc(tp.txt)}">${esc(tp.tipo === 'consolidada' ? 'Consolidada' : tp.tipo === 'parcial' ? 'Parcial' : tp.txt)}</span>` : '';
+  const ch = chipsAlertasHtml(r);
+  $('dAlertas').innerHTML = ch.html || '<span class="text-xs text-slate-500">Sin alertas</span>';
+
+  // ---- secciones
+  const a = r._pago || pagoAlertas(r), fa = r._factura !== undefined ? r._factura : facturaAlerta(r);
+  const hayAlertas = !!(a.top || fa);
+  const nAlert = a.items.filter(i => i.nivel !== 'info').length + (fa ? 1 : 0);
+  const badgeAl = hayAlertas ? `<span class="d-chip ${a.top === 'roja' ? 'roja' : fa && fa.nivel === 'alerta' && !a.top ? 'factura' : a.top === 'aviso' ? 'aviso' : 'gris'}">${nAlert} alerta${nAlert > 1 ? 's' : ''}</span>` : '';
+  const mats = matList(r);
+  const pagoHtml = `<div id="slot_pagos"></div>`;
+  const secs = [
+    seccionHtml('alertas', 'Alertas', `<div id="slot_alertas"></div>`, D_OPEN.alertas ?? hayAlertas, badgeAl),
+    seccionHtml('materiales', 'Materiales', mats.length ? matTable(r) : '<p class="text-sm text-slate-600">Sin materiales registrados.</p>', D_OPEN.materiales ?? false, mats.length ? `<span class="d-count">${mats.length} línea${mats.length > 1 ? 's' : ''}</span>` : ''),
+    seccionHtml('pagos', 'Pagos y alertas de pago', pagoHtml, D_OPEN.pagos ?? false, `<span class="d-count">${pagosReg(r).length} pago${pagosReg(r).length !== 1 ? 's' : ''}</span>`),
+    seccionHtml('factura', 'Factura', grupoCampos(['factura_radicada', 'factura_radicada_fecha'], r) + `<div id="slot_factura"></div>`, D_OPEN.factura ?? false),
+    seccionHtml('logistica', 'Logística / aduana', `<div class="flex items-start justify-between mb-3 gap-3"><div><div class="text-sm font-bold text-slate-900">Línea de tiempo de la importación (10 hitos)</div><div class="text-xs text-slate-500">Desde bodega en origen hasta traslado. Entre hitos se muestran los días transcurridos.</div></div><div id="slot_lead" class="text-right"></div></div><div id="slot_stepper"></div><div id="slot_stepperWarn"></div>
+        <div class="mt-4">${grupoCampos(['fecha_envio_oc', 'fecha_bodega_origen', 'fecha_embarque', 'fecha_llegada_puerto', 'fecha_pago_impuestos', 'fecha_levante', 'fecha_salida_puerto', 'fecha_llegada_firplak', 'fecha_entrega_conteo', 'fecha_liquidacion', 'fecha_traslado', 'embarcador', 'cant_bultos', 'eta_segun_oc', 'eta_estimada_fpk', 'leadtime_real_dias', 'consolidada_con', 'prioridad', 'estado_eta', 'proveedor_id', 'numero_po'], r)}</div>`, D_OPEN.logistica ?? false),
+    seccionHtml('peso', 'Peso / volumen', grupoCampos(['peso_kg', 'volumen_m3'], r), D_OPEN.peso ?? false),
+    seccionHtml('obs', 'Observaciones', grupoCampos(['observaciones'], r), D_OPEN.obs ?? false),
+    seccionHtml('historial', 'Historial', '<div id="slot_hist"></div>', D_OPEN.historial ?? false),
+  ];
+  $('dSecciones').innerHTML = secs.join('');
+  // mover los bloques ya dibujados (línea de tiempo, pagos, historial) a sus secciones
+  const mv = (from, to) => { const e = $(from), t = $(to); if (e && t) t.appendChild(e); };
+  mv('stepper', 'slot_stepper'); mv('stepperWarn', 'slot_stepperWarn'); mv('dLeadBadge', 'slot_lead'); mv('historial', 'slot_hist');
+  // pagos: se separa en alertas / pagos / factura sin cambiar su contenido
+  const pg = $('pagos');
+  $('slot_pagos').appendChild(pg);
+  repartirPagos(r);
+  document.querySelectorAll('#dSecciones details.d-sec').forEach(d => d.addEventListener('toggle', () => { D_OPEN[d.dataset.sec] = d.open; }));
+}
+// Reparte el panel de pagos ya dibujado: los avisos van a «Alertas», la tarjeta de factura a «Factura», y la condición y el registro quedan en «Pagos». No cambia ningún contenido.
+function repartirPagos(r) {
+  const pg = $('pagos'), al = $('slot_alertas'), fa = $('slot_factura');
+  if (!pg || !al) return;
+  [...pg.children].forEach(c => {
+    const t = c.textContent.trim();
+    if (c.classList.contains('space-y-1.5') || [...c.children].some(x => x.classList.contains('space-y-1.5')) || (c.classList.contains('text-xs') && /^Vencimiento del saldo/.test(t))) al.appendChild(c);
+    else if (c.classList.contains('space-y-2')) {   // consolidada: una línea por PO original
+      [...c.querySelectorAll('.pago-po-linea')].forEach(l => {
+        const hijos = [...l.children], avisos = hijos.slice(1);
+        if (avisos.length) { const w = document.createElement('div'); w.className = 'pago-po-linea'; w.appendChild(hijos[0].cloneNode(true)); avisos.forEach(h => w.appendChild(h)); al.appendChild(w); }
+      });
+      c.remove();
+    } else if (c.classList.contains('pago-po-linea')) {
+      const hijos = [...c.children], avisos = hijos.filter(h => h !== hijos[0] && ((h.querySelector('.border') && /Alerta:|Aviso:|Info:/.test(h.textContent)) || /^Vencimiento del saldo/.test(h.textContent.trim()) || /^Sin alertas/.test(h.textContent.trim())));
+      if (avisos.length) { const w = document.createElement('div'); w.className = 'pago-po-linea'; w.appendChild(hijos[0].cloneNode(true)); avisos.forEach(h => w.appendChild(h)); al.appendChild(w); }
+      c.remove();
+    } else if (/^▤/.test(t)) al.appendChild(c);
+    else if (/^Factura radicada:/.test(t) && fa) fa.appendChild(c);
+  });
+  if (!al.children.length) al.innerHTML = '<p class="text-sm text-slate-600">Sin alertas.</p>';
+}
+
 // ------------------------------------------------------------------ pagos: registro y alertas (paso 4)
 // Cada PO tiene un registro de pagos (columna `pagos`, lista de { fecha, concepto, valor, unidad, nota, fuente, po }).
 // Las columnas anticipo1_fecha_pago / anticipo2_* siguen en la base pero la app ya no las muestra ni las escribe.
@@ -900,12 +1008,10 @@ function renderDetail() {
     <div class="text-xl font-extrabold text-slate-900">${lt == null ? '—' : lt + ' d'}</div>
     <div class="text-xs ${r.llego_a_tiempo === true ? 'text-emerald-700' : r.llego_a_tiempo === false ? 'text-rose-700' : 'text-slate-600'} font-semibold">
       ${r.llego_a_tiempo === true ? `A tiempo frente a ETA OC (${r.dias_vs_eta_oc} d)` : r.llego_a_tiempo === false ? `Tarde frente a ETA OC (+${r.dias_vs_eta_oc} d)` : 'Sin llegada a Firplak'}</div>`;
+  ['stepper', 'stepperWarn', 'dLeadBadge', 'pagos', 'historial'].forEach(id => { const e = $(id), alm = $('dAlmacen'); if (e && alm && e.parentElement !== alm) alm.appendChild(e); });
+  if (S.fichaPo !== r.id) { Object.keys(D_OPEN).forEach(k => delete D_OPEN[k]); S.fichaPo = r.id; }
   renderStepper(r); renderPagos(r); renderHistorial(r);
-  $('detailFields').innerHTML = FIELDS.filter(f => f.k !== 'pagos').map((f, i) => `
-    <div class="fld ${f.k === 'observaciones' || f.k === 'materiales' ? 'sm:col-span-2 lg:col-span-3' : ''}">
-      <div class="k">${esc(f.label)}</div>
-      <div class="v">${fieldDisplay(f, r)}</div>
-    </div>`).join('');
+  renderFichaNueva(r);
   $('dMeta').textContent = `Creada: ${r.created_at ? new Date(r.created_at).toLocaleString('es-CO', { timeZone: 'America/Bogota' }) : '—'} · Última edición: ${r.updated_at ? new Date(r.updated_at).toLocaleString('es-CO', { timeZone: 'America/Bogota' }) : '—'} (hora Bogotá)`;
   icons();
 }

@@ -111,3 +111,36 @@ tr.cons-sel{background:#eef2ff}tr.cons-oculta{opacity:.6}
 .fact-alerta{background:#fff7ed;border-color:#fdba74;color:#9a3412}
 .fact-chip{background:#fff7ed;color:#9a3412;border-color:#fdba74}
 .fact-revisar{background:#f8fafc;color:#334155;border-color:#cbd5e1}
+
+/* ---- ficha nueva (paso 4) ---- */
+.d-fechas{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:16px}
+.d-fecha{background:#f8fafc;border:1px solid #e2e8f0;border-radius:14px;padding:12px 16px}
+.d-fecha-k{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#64748b}
+.d-fecha-v{font-size:28px;font-weight:800;color:#0f172a;line-height:1.2;margin-top:2px}
+.d-fecha-v.sin{color:#94a3b8;font-weight:600;font-size:22px}
+.d-fecha-v.eta{font-size:28px}
+.d-fecha-v .text-xs{font-size:12px}
+.d-fecha-sub{font-size:12px;color:#64748b;margin-top:4px}
+.d-resumen{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:12px}
+.d-res-i{display:flex;flex-direction:column;border-top:1px solid #f1f5f9;padding-top:8px}
+.d-res-k{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#64748b}
+.d-res-v{font-size:14px;font-weight:600;color:#1e293b}
+.d-chip{display:inline-block;padding:2px 8px;border-radius:8px;border:1px solid;font-size:12px;font-weight:600}
+.d-chip.roja{background:#fff1f2;color:#9f1239;border-color:#fda4af}
+.d-chip.aviso{background:#fffbeb;color:#92400e;border-color:#fcd34d}
+.d-chip.factura{background:#fff7ed;color:#9a3412;border-color:#fdba74}
+.d-chip.gris{background:#f8fafc;color:#334155;border-color:#cbd5e1}
+.d-chip.tipo{background:#eef2ff;color:#3730a3;border-color:#c7d2fe}
+.d-sec{background:#fff;border:1px solid #e2e8f0;border-radius:14px;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.d-sec>summary{cursor:pointer;list-style:none;padding:12px 18px;display:flex;align-items:center;gap:10px;font-weight:700;color:#0f172a}
+.d-sec>summary::-webkit-details-marker{display:none}
+.d-sec>summary::before{content:'▸';color:#64748b;font-size:13px;transition:transform .15s}
+.d-sec[open]>summary::before{transform:rotate(90deg)}
+.d-sec[open]>summary{border-bottom:1px solid #f1f5f9}
+.d-sec-b{padding:14px 18px}
+.d-count{font-size:12px;font-weight:600;color:#64748b}
+.d-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:0}
+.d-grid .fld{padding:8px 10px;border-bottom:1px solid #f1f5f9}
+.d-sin{margin-top:10px;font-size:12px;color:#64748b}
+.d-sin>summary{cursor:pointer;font-weight:600}
+@media (max-width:760px){.d-fechas,.d-resumen,.d-grid{grid-template-columns:1fr 1fr}}
