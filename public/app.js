@@ -1157,6 +1157,9 @@ function consChequeo(rows) {
   const g = new Map();
   rows.forEach(r => { const k = normPais(paisReg(r)); if (!g.has(k)) g.set(k, { pais: paisReg(r), pos: [] }); g.get(k).pos.push(r.numero_po); });
   if (g.size > 1) return { ok: false, tipo: 'pais', msg: 'No se pueden consolidar POs de países distintos: ' + [...g.values()].map(x => `${x.pais} (${x.pos.join(', ')})`).join(' · ') + '. Todas deben ser del mismo país.' };
+  const ge = new Map();
+  rows.forEach(r => { if (!ge.has(r._estado)) ge.set(r._estado, []); ge.get(r._estado).push(r.numero_po); });
+  if (ge.size > 1) return { ok: false, tipo: 'etapa', msg: 'Las POs están en etapas distintas (' + [...ge.entries()].map(([e, pos]) => `${e}: ${pos.join(', ')}`).join(' · ') + '). Deben estar en la misma etapa para consolidarlas: actualiza sus fechas primero.' };
   return { ok: true, pais: [...g.values()][0].pais };
 }
 
@@ -1218,6 +1221,7 @@ function consAnalizar(rows) {
     const vacioPos = por.filter(x => x.v === null).map(x => x.r.numero_po);
     const c = { f, dist, vacioPos, todos: por.map(x => x.v), estado: dist.length > 1 ? 'conflicto' : vacioPos.length ? 'solo' : 'igual', sugerido: null, nota: '' };
     if (c.estado === 'solo' && f.t !== 'bool' && f.sec !== 'pago') { c.sugerido = 0; c.nota = `solo la PO ${dist[0].pos.join(', ')} tiene dato`; }
+    if (['peso_kg', 'volumen_m3'].includes(f.k) && c.estado === 'conflicto') { c.sumaPre = true; c.nota = 'propuesta: la suma'; }
     if (f.k === 'eta_segun_oc' && c.estado !== 'igual') {
       const min = dist.map(d => d.v).sort()[0]; c.sugerido = dist.findIndex(d => d.v === min);
       c.nota = c.estado === 'conflicto' ? 'propuesta: la fecha de entrega más cercana' : c.nota;
@@ -1226,10 +1230,11 @@ function consAnalizar(rows) {
   });
   return { campos };
 }
-function consResolver(c, e) {
+function consResolver(c, e, st) {
   if (c.estado === 'igual') return { ok: true, v: c.dist[0].v, fu: c.dist[0].fu };
   const s = e && e.sel; if (!s) return { pend: true };
   if (s === '__vacio__') return { ok: true, v: null, fu: null };
+  if (s === '__calc__') return st.etaCalc && st.etaCalc.fecha ? { ok: true, v: st.etaCalc.fecha, fu: null } : { pend: true };
   if (s === '__suma__') return { ok: true, v: Math.round(c.todos.filter(x => x !== null).reduce((a, b) => a + b, 0) * 1000) / 1000, fu: null };
   if (s === '__otro__') {
     const t = String(e.otro || '').trim(); if (!t) return { pend: true };
@@ -1241,11 +1246,43 @@ function consResolver(c, e) {
 }
 const consNecesitaElegir = c => c.estado !== 'igual';
 
+// Detalle de pagos de cada PO original (Catalina: a veces se paga una PO y luego la otra). Solo los campos que tienen dato.
+function consDetallePagos(rows) {
+  const ls = [];
+  rows.forEach(r => {
+    const p = [];
+    if (r.valor_po !== null && r.valor_po !== undefined && r.valor_po !== '') p.push('valor ' + fusd(r.valor_po));
+    if (r.condicion_pago) p.push('condición ' + r.condicion_pago);
+    if (r.anticipo1_fecha_pago) p.push('anticipo 1 pagado ' + fdate(r.anticipo1_fecha_pago));
+    if (r.anticipo2_momento || r.anticipo2_fecha_pago) p.push('anticipo 2' + (r.anticipo2_momento ? ' ' + r.anticipo2_momento : '') + (r.anticipo2_fecha_pago ? ', pagado ' + fdate(r.anticipo2_fecha_pago) : ''));
+    if (r.factura_radicada || r.factura_radicada_fecha) p.push('factura radicada' + (r.factura_radicada_fecha ? ' ' + fdate(r.factura_radicada_fecha) : ''));
+    if (p.length) ls.push(`PO ${r.numero_po}: ` + p.join('; '));
+  });
+  return ls.length ? 'Detalle de pagos de las POs originales:\n' + ls.join('\n') : '';
+}
+
 // Arma lo que se crearía. No escribe nada.
 function consConstruir(st) {
   const fila = {}, pend = [], errs = [], warns = [];
+  // ETA estimada por Firplak: se propone la calculada (regla del paso 2) con el embarque y tipo de carga que van quedando en la consolidada.
+  const etaC = st.an.campos.find(c => c.f.k === 'eta_estimada_fpk');
+  if (etaC) etaC.calc = null;
+  st.etaCalc = null;
+  const resolv = k => { const c = st.an.campos.find(x => x.f.k === k); if (!c) return null; if (st.elec[k] && st.elec[k].sel === '__calc__') return null; const r = consResolver(c, st.elec[k], st); return r.ok ? r.v : null; };
+  const emb = resolv('fecha_embarque'), tc = resolv('tipo_carga'), provId = resolv('proveedor_id');
+  const paisC = provId ? paisDe(provId, st.rows.find(r => r.proveedor_id === provId)) : st.pais;
+  const calc = etaCalculada({ fecha_embarque: emb, tipo_carga: tc }, paisC);
+  if (calc.fecha) st.etaCalc = { ...calc, emb };
+  if (etaC && calc.fecha && etaC.estado !== 'igual') {
+    const i = etaC.dist.findIndex(d => d.v === calc.fecha);
+    etaC.calc = i < 0 ? st.etaCalc : null;
+    const e = st.elec[etaC.f.k];
+    if (!e.tocado && (!e.sel || e.sel === '__calc__')) e.sel = i >= 0 ? String(i) : '__calc__';
+    if (e.sel === '__calc__' && !etaC.calc) e.sel = '';
+  }
+
   st.an.campos.forEach(c => {
-    const r = consResolver(c, st.elec[c.f.k]);
+    const r = consResolver(c, st.elec[c.f.k], st);
     if (r.pend) { pend.push(c.f.label); return; }
     if (!r.ok) { errs.push(r.err); return; }
     if (r.v !== null && r.v !== undefined) { fila[c.f.k] = r.v; if (CON_FUENTE.includes(c.f.k) && r.fu) fila[c.f.k + '_fuente'] = r.fu; }
@@ -1254,7 +1291,8 @@ function consConstruir(st) {
   const vs = String(st.valor ?? '').trim();
   if (vs !== '') { const n = Number(vs.replace(',', '.')); if (isNaN(n) || n < 0) errs.push('Valor PO: número no válido.'); else fila.valor_po = n; }
   if (!st.valorOk) pend.push('Confirmar el valor PO');
-  if (String(st.obs || '').trim()) fila.observaciones = st.obs.trim();
+  const obs = [String(st.obs || '').trim(), String(st.pagos || '').trim()].filter(Boolean).join('\n\n');
+  if (obs) fila.observaciones = obs;
   if (String(st.cc || '').trim()) fila.consolidada_con = st.cc.trim();
   if (st.mats.lista.length) fila.materiales = st.mats.lista.map(m => ({ codigo: m.codigo, descripcion: m.descripcion, cantidad: m.cantidad, unidad: m.unidad }));
   const m = estadoPor(fila); if (!fila.estado_eta) fila.estado_eta = ['Cancelada'].includes(m) ? 'En producción' : m;
@@ -1262,8 +1300,6 @@ function consConstruir(st) {
   if (!fila.numero_po) errs.push('Falta el número de la consolidada.');
   else if (S.todas.some(r => String(r.numero_po).trim().toLowerCase() === fila.numero_po.toLowerCase())) errs.push(`Ya existe una PO con el número ${fila.numero_po}.`);
   if (!errs.length && !pend.some(p => /proveedor|prioridad/i.test(p))) { const o = {}; WRITABLE.forEach(k => { o[k] = fila[k] ?? (k === 'factura_radicada' ? false : null); }); const v = validate(o); v.errs.forEach(x => { if (!errs.includes(x) && !/Ya existe/.test(x)) errs.push(x); }); warns.push(...v.warns); }
-  const est = [...new Set(st.rows.map(r => r._estado))];
-  if (est.length > 1) warns.push('Las POs están en estados distintos (' + st.rows.map(r => `${r.numero_po}: ${r._estado}`).join(', ') + '). El estado de la consolidada sale de las fechas que elijas.');
   warns.push(...st.nu.avisos, ...st.mats.avisos);
   const sinValor = st.rows.filter(r => r.valor_po === null || r.valor_po === undefined);
   if (sinValor.length) warns.push(`Sin valor PO: ${sinValor.map(r => r.numero_po).join(', ')}. La suma solo cuenta las que tienen valor.`);
@@ -1279,7 +1315,7 @@ function consBarUpdate() {
   const chk = consChequeo(rows);
   $('consInfo').textContent = rows.length ? `${rows.length} seleccionada${rows.length > 1 ? 's' : ''}` : 'Ninguna seleccionada';
   $('btnCons').disabled = !chk.ok; $('btnCons').title = chk.ok ? 'Unir las POs seleccionadas en una sola fila (vista previa)' : chk.msg;
-  const m = $('consMsg'); m.textContent = chk.ok ? `Mismo país: ${chk.pais}.` : chk.msg; m.className = 'cons-msg ' + (chk.ok ? 'ok' : chk.tipo === 'pais' ? 'err' : '');
+  const m = $('consMsg'); m.textContent = chk.ok ? `Mismo país: ${chk.pais}.` : chk.msg; m.className = 'cons-msg ' + (chk.ok ? 'ok' : chk.tipo !== 'min' ? 'err' : '');
   $('btnConsClear').classList.toggle('hidden', !rows.length);
   document.querySelectorAll('#listBody tr[data-id]').forEach(tr => tr.classList.toggle('cons-sel', S.sel.has(tr.dataset.id)));
 }
@@ -1289,7 +1325,8 @@ function consOpcionesHtml(c, e) {
   const o = [`<option value="">— Elige —</option>`];
   c.dist.forEach((d, i) => o.push(`<option value="${i}"${e.sel === String(i) ? ' selected' : ''}>${esc(d.lab)} — PO ${esc(d.pos.join(', '))}</option>`));
   if (c.vacioPos.length) o.push(`<option value="__vacio__"${e.sel === '__vacio__' ? ' selected' : ''}>(dejar vacío) — vacía en PO ${esc(c.vacioPos.join(', '))}</option>`);
-  if (c.f.t === 'number' && c.dist.length > 1) o.push(`<option value="__suma__"${e.sel === '__suma__' ? ' selected' : ''}>Sumar: ${fnum(c.todos.filter(x => x !== null).reduce((a, b) => a + b, 0), 3)}</option>`);
+  if (c.calc) o.push(`<option value="__calc__"${e.sel === '__calc__' ? ' selected' : ''}>Calculada (regla): ${fdate(c.calc.fecha)} — embarque ${fdate(c.calc.emb)} + ${c.calc.dias} d (${esc(c.calc.regla)})</option>`);
+  if (c.f.t === 'number' && (c.dist.length > 1 || c.sumaPre)) o.push(`<option value="__suma__"${e.sel === '__suma__' ? ' selected' : ''}>Sumar: ${fnum(c.todos.filter(x => x !== null).reduce((a, b) => a + b, 0), 3)}</option>`);
   if (['date', 'number', 'text', 'textarea'].includes(c.f.t) || c.f.list) o.push(`<option value="__otro__"${e.sel === '__otro__' ? ' selected' : ''}>Escribir otro valor…</option>`);
   return o.join('');
 }
@@ -1320,7 +1357,8 @@ function consRender() {
     <div><div class="cons-h">Valor PO (suma)</div><div class="text-xs text-slate-600 mb-1">${sv}</div>
       <div class="flex items-center gap-3 flex-wrap"><input class="inp w-44" id="consValor" inputmode="decimal" value="${esc(st.valor)}"><label class="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" id="consValorOk"${st.valorOk ? ' checked' : ''}> Confirmo este valor PO (USD)</label></div></div>
     <div><div class="cons-h">Materiales unidos (suma por código)</div>${mt}</div>
-    <div class="grid md:grid-cols-2 gap-4"><div><label class="lbl" for="consObs">Observaciones (unidas; editables)</label><textarea class="inp" rows="3" id="consObs">${esc(st.obs)}</textarea></div>
+    ${st.pagos ? `<div><div class="cons-h">Detalle de pagos de cada PO original (va en las observaciones de la consolidada)</div><pre class="cons-pagos" id="consPagos">${esc(st.pagos)}</pre></div>` : ''}
+    <div class="grid md:grid-cols-2 gap-4"><div><label class="lbl" for="consObs">Observaciones de las originales (unidas; editables)</label><textarea class="inp" rows="3" id="consObs">${esc(st.obs)}</textarea></div>
       <div><label class="lbl" for="consCC">Consolidada con (texto previo de las originales; revísalo)</label><input class="inp" id="consCC" value="${esc(st.cc)}"></div></div>
     <div id="consAvisos" class="space-y-1"></div>
     <div id="consResultado"></div>`;
@@ -1329,7 +1367,7 @@ function consResultadoHtml(plan, st) {
   const f = plan.fila, lis = [];
   FIELDS.forEach(fl => {
     if (fl.k === 'materiales' || !(fl.k in f)) return;
-    const v = f[fl.k]; lis.push(`<tr><td>${esc(fl.label)}</td><td>${fl.t === 'date' ? fdate(v) : fl.t === 'bool' ? (v ? 'Sí' : 'No') : fl.t === 'proveedor' ? esc(st.rows.find(r => r.proveedor_id === v)?.proveedor || v) : fl.t === 'responsable' ? esc(st.rows.find(r => r.responsable_id === v)?.responsable || v) : fl.k === 'valor_po' ? fusd(v) : fl.t === 'number' ? fnum(v, 3) : esc(String(v))}${f[fl.k + '_fuente'] ? ` <span class="text-xs text-slate-500">(fuente: ${esc(fuenteTxt(f[fl.k + '_fuente']))})</span>` : ''}</td></tr>`);
+    const v = f[fl.k]; lis.push(`<tr><td>${esc(fl.label)}</td><td>${fl.t === 'date' ? fdate(v) : fl.t === 'bool' ? (v ? 'Sí' : 'No') : fl.t === 'proveedor' ? esc(st.rows.find(r => r.proveedor_id === v)?.proveedor || v) : fl.t === 'responsable' ? esc(st.rows.find(r => r.responsable_id === v)?.responsable || v) : fl.k === 'valor_po' ? fusd(v) : fl.t === 'number' ? fnum(v, 3) : fl.k === 'observaciones' ? `<span style="white-space:pre-wrap">${esc(String(v))}</span>` : esc(String(v))}${f[fl.k + '_fuente'] ? ` <span class="text-xs text-slate-500">(fuente: ${esc(fuenteTxt(f[fl.k + '_fuente']))})</span>` : ''}</td></tr>`);
   });
   const ok = !plan.pend.length && !plan.errs.length;
   return `<div class="cons-res ${st.confirmado ? 'done' : ''}">
@@ -1346,6 +1384,8 @@ function consRefrescar() {
   if (pt) pt.classList.toggle('ok', !plan.pend.length);
   $('consAvisos').innerHTML = plan.errs.map(e => `<div class="cons-err">✖ ${esc(e)}</div>`).join('') + plan.warns.map(w => `<div class="cons-warn">⚠ ${esc(w)}</div>`).join('');
   $('consResultado').innerHTML = consResultadoHtml(plan, st);
+  const se = document.querySelector('[data-cf="eta_estimada_fpk"]');
+  if (se) { const c = st.an.campos.find(x => x.f.k === 'eta_estimada_fpk'); const html = consOpcionesHtml(c, st.elec[c.f.k]); if (se.innerHTML !== html) { se.innerHTML = html; se.value = st.elec[c.f.k].sel; } }
   $('consOk').disabled = !!(plan.pend.length || plan.errs.length);
   $('consOk').classList.toggle('opacity-60', $('consOk').disabled);
 }
@@ -1355,17 +1395,18 @@ function consAbrir() {
   if (!chk.ok) { toast(chk.msg, false); return; }           // sin vista previa si no cumple
   const nu = consNumero(rows), mats = consMateriales(rows), an = consAnalizar(rows);
   const conVal = rows.filter(r => r.valor_po !== null && r.valor_po !== undefined);
+  const pagos = consDetallePagos(rows);
   const obs = rows.filter(r => String(r.observaciones || '').trim()).map(r => `PO ${r.numero_po}: ${String(r.observaciones).trim()}`).join('\n');
   const cc = [...new Set(rows.map(r => String(r.consolidada_con || '').trim()).filter(Boolean))].join(' | ');
-  S.cons = { rows, an, nu, mats, pais: chk.pais, numero: nu.numero, valor: conVal.length ? String(Math.round(conVal.reduce((s, r) => s + Number(r.valor_po), 0) * 100) / 100) : '', valorOk: false, obs, cc, elec: {}, confirmado: false };
-  an.campos.filter(consNecesitaElegir).forEach(c => { S.cons.elec[c.f.k] = { sel: c.sugerido !== null ? String(c.sugerido) : '', otro: '' }; });
+  S.cons = { rows, an, nu, mats, pais: chk.pais, numero: nu.numero, valor: conVal.length ? String(Math.round(conVal.reduce((s, r) => s + Number(r.valor_po), 0) * 100) / 100) : '', valorOk: false, obs, cc, pagos, elec: {}, confirmado: false };
+  an.campos.filter(consNecesitaElegir).forEach(c => { S.cons.elec[c.f.k] = { sel: c.sumaPre ? '__suma__' : c.sugerido !== null ? String(c.sugerido) : '', otro: '', tocado: false }; });
   $('consTitle').textContent = `Consolidar ${rows.length} POs · ${nu.numero}`;
   consRender(); consRefrescar();
   openModal($('modalCons'), null, $('consNumero'));
 }
 function consEvento(e) {
   const st = S.cons; if (!st) return; const t = e.target;
-  if (t.matches('[data-cf]')) { st.elec[t.dataset.cf].sel = t.value; const o = document.querySelector(`[data-cfo="${t.dataset.cf}"]`); if (o) o.classList.toggle('hidden', t.value !== '__otro__'); }
+  if (t.matches('[data-cf]')) { st.elec[t.dataset.cf].sel = t.value; st.elec[t.dataset.cf].tocado = true; const o = document.querySelector(`[data-cfo="${t.dataset.cf}"]`); if (o) o.classList.toggle('hidden', t.value !== '__otro__'); }
   else if (t.matches('[data-cfo]')) st.elec[t.dataset.cfo].otro = t.value;
   else if (t.id === 'consNumero') st.numero = t.value;
   else if (t.id === 'consValor') { st.valor = t.value; st.valorOk = false; $('consValorOk').checked = false; }
