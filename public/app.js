@@ -196,7 +196,7 @@ const SECTIONS = [
 ];
 
 // ------------------------------------------------------------------ estado
-const S = { rows: [], proveedores: [], provFallback: false, responsables: [], current: null, editing: null, tab: 'list' };
+const S = { rows: [], todas: [], sel: new Set(), cons: null, proveedores: [], provFallback: false, responsables: [], current: null, editing: null, tab: 'list' };
 
 // ------------------------------------------------------------------ utilidades
 const $ = id => document.getElementById(id);
@@ -627,7 +627,10 @@ async function loadAll() {
       api('v_importaciones_metricas?select=*&order=numero_po.asc'),
       api('responsables?select=id,nombre,activo&order=nombre.asc'),
     ]);
-    S.rows = (rows || []).map(r => ({ ...r, _estado: estadoPor(r), _venc: vencidaPor(r), _est: evaluarEstancamiento(r) }));
+    // Las originales ya consolidadas (consolidada_con = «Consolidada en N») no se borran: salen de la lista activa y de las cifras. S.todas las conserva.
+    S.todas = (rows || []).map(r => ({ ...r, _estado: estadoPor(r), _venc: vencidaPor(r), _est: evaluarEstancamiento(r), _cons: esConsolidada(r) }));
+    S.rows = S.todas.filter(r => !r._cons);
+    S.sel = new Set([...S.sel].filter(id => S.rows.some(r => r.id === id)));
     S.responsables = (resp || []).filter(r => r.activo !== false);
     let prov = [];
     try { prov = await api('proveedores_impo?select=id,nombre,pais,responsable_id,respaldo_id,frecuencia,activo&order=nombre.asc'); } catch { prov = []; }
@@ -636,7 +639,7 @@ async function loadAll() {
     else { S.proveedores = deriveProveedores(S.rows); S.provFallback = true; }
     $('lastLoad').textContent = 'Actualizado ' + new Date().toLocaleTimeString('es-CO', { timeZone: 'America/Bogota', hour: '2-digit', minute: '2-digit' }) + ' (hora Bogotá)';
     fillFilters(); renderStats(); renderList(); renderKpi();
-    if (S.current) { const c = S.rows.find(r => r.id === S.current.id); if (c) { S.current = c; renderDetail(); } }
+    if (S.current) { const c = S.todas.find(r => r.id === S.current.id); if (c) { S.current = c; renderDetail(); } }
   } catch (e) {
     if (e.auth) return;
     $('errorBannerText').textContent = 'No pude leer los datos: ' + friendlyError(e);
@@ -711,15 +714,17 @@ function renderList() {
   const q = $('fSearch').value.trim().toLowerCase();
   const fr = $('fResponsable').value, fp = $('fProveedor').value, fpr = $('fPrioridad').value, fe = $('fEstado').value;
   const todas = $('fTodas').checked || CERRADOS.includes(fe), soloV = $('fSoloVencidas').checked, soloA = $('fSoloAtrasadas').checked;
-  const rows = S.rows.filter(r =>
+  const rows = ($('fOcultas') && $('fOcultas').checked ? S.todas : S.rows).filter(r =>
     (todas || !CERRADOS.includes(r._estado)) && (!fr || r.responsable_id === fr) && (!fp || r.proveedor_id === fp) &&
     (!fpr || r.prioridad === fpr) && (!fe || r._estado === fe) && (!soloV || r._venc) && (!soloA || r._est.nivel === 'atrasada') &&
     (!q || [r.numero_po, r.proveedor, r.embarcador, r.observaciones, r.consolidada_con, matText(r)].some(x => (x || '').toLowerCase().includes(q))));
   sortRows(rows, $('fOrden').value);
   $('listCount').textContent = `${rows.length} PO mostradas`;
+  setTimeout(consBarUpdate, 0);
   $('listBody').innerHTML = rows.length ? rows.map(r => `
-    <tr class="row-link hover:bg-slate-50 cursor-pointer ${r._venc ? 'row-vencida' : ''}" data-id="${esc(r.id)}" tabindex="0" aria-label="Abrir PO ${esc(r.numero_po)}">
-      <td class="px-3 py-2.5 font-bold text-slate-900 min-w-[110px] max-w-[160px] break-words">${r._venc ? '<span class="text-rose-600 text-xs" title="Vencida">⚠</span> ' : ''}${esc(r.numero_po)}<div class="mt-1 font-normal">${badgePrio(r.prioridad)}</div></td>
+    <tr class="row-link hover:bg-slate-50 cursor-pointer ${r._venc ? 'row-vencida' : ''} ${S.sel.has(r.id) ? 'cons-sel' : ''} ${r._cons ? 'cons-oculta' : ''}" data-id="${esc(r.id)}" tabindex="0" aria-label="Abrir PO ${esc(r.numero_po)}">
+      <td class="px-2 py-2.5 cons-cell">${CERRADOS.includes(r._estado) || r._cons ? '' : `<input type="checkbox" data-sel="${esc(r.id)}" class="rounded" ${S.sel.has(r.id) ? 'checked' : ''} aria-label="Seleccionar la PO ${esc(r.numero_po)} para consolidar">`}</td>
+      <td class="px-3 py-2.5 font-bold text-slate-900 min-w-[110px] max-w-[160px] break-words">${r._venc ? '<span class="text-rose-600 text-xs" title="Vencida">⚠</span> ' : ''}${esc(r.numero_po)}<div class="mt-1 font-normal">${badgePrio(r.prioridad)}</div>${r._cons ? `<div class="text-xs font-semibold text-indigo-700">${esc(r.consolidada_con)}</div>` : ''}</td>
       <td class="px-3 py-2.5 min-w-[180px] max-w-[260px]"><div class="font-medium text-slate-800 text-xs sm:text-sm">${esc(r.proveedor)}</div><div class="text-xs text-slate-500">${esc(r.pais || '')}</div>${matSummary(r)}</td>
       <td class="px-3 py-2.5 text-slate-700">${esc(r.responsable || '—')}</td>
       <td class="px-3 py-2.5 whitespace-nowrap">${badgeEstado(r._estado)}${CERRADOS.includes(r._estado) ? '' : pagosMini(r)}</td>
@@ -728,12 +733,12 @@ function renderList() {
       <td class="px-3 py-2.5 text-slate-600"><div>${esc(r.embarcador || '—')}</div>${r.tipo_carga ? `<span class="px-1.5 py-0.5 bg-slate-100 rounded text-xs font-semibold text-slate-600">${esc(r.tipo_carga)}</span>` : ''}</td>
       <td class="px-3 py-2.5 whitespace-nowrap text-xs">${diasVsEta(r)}</td>
     </tr>`).join('')
-    : `<tr><td colspan="8" class="px-4 py-10 text-center text-slate-600">No hay PO con esos filtros. <button type="button" class="ml-2 text-blue-700 font-semibold underline" data-clear>Limpiar filtros</button></td></tr>`;
+    : `<tr><td colspan="9" class="px-4 py-10 text-center text-slate-600">No hay PO con esos filtros. <button type="button" class="ml-2 text-blue-700 font-semibold underline" data-clear>Limpiar filtros</button></td></tr>`;
 }
 
 // ------------------------------------------------------------------ detalle
 function openDetail(id) {
-  S.current = S.rows.find(r => r.id === id) || null;
+  S.current = S.todas.find(r => r.id === id) || null;
   renderDetail(); showTab('detail');
 }
 function etaListaHtml(r) {
@@ -942,7 +947,7 @@ function validate(o) {
   FIELDS.filter(f => f.t === 'date').forEach(f => { if (String(o[f.k] || '').startsWith('invalida:')) bad(f.k, `${f.label}: escribe la fecha como dd/mm/aaaa.`); });
   if (!o.proveedor_id) bad('proveedor_id', 'Escoge el proveedor.');
   if (!o.numero_po) bad('numero_po', 'El # PO es obligatorio.');
-  else if (S.rows.some(r => r.numero_po.trim().toLowerCase() === o.numero_po.toLowerCase() && (!S.editing || r.id !== S.editing.id)))
+  else if (S.todas.some(r => r.numero_po.trim().toLowerCase() === o.numero_po.toLowerCase() && (!S.editing || r.id !== S.editing.id)))
     bad('numero_po', `Ya existe la PO ${o.numero_po}.`);
   if (!PRIORIDADES.includes(o.prioridad)) bad('prioridad', 'Prioridad no válida.');
   if (!ESTADOS.includes(o.estado_eta)) bad('estado_eta', 'Estado no válido.');
@@ -1135,6 +1140,261 @@ async function doSplit(r, nm) {
   } finally { btn.disabled = false; btn.classList.remove('opacity-60'); }
 }
 
+// ------------------------------------------------------------------ consolidar POs (paso 3)
+// Une varias PO activas del MISMO PAÍS en una fila. Si los datos difieren, la persona elige: no se elige solo (salvo la ETA según OC más cercana
+// y los campos donde solo una PO tiene dato, que se proponen y se marcan). Las PO originales no se borran: quedan con consolidada_con = «Consolidada en N»
+// y salen de la lista activa (el marcador es ese prefijo, porque consolidada_con ya se usa como texto libre «otras PO del mismo embarque»).
+const CONS_PREF = 'Consolidada en ';
+const esConsolidada = r => String(r?.consolidada_con || '').trim().toLowerCase().startsWith(CONS_PREF.toLowerCase());
+const paisReg = r => (S.proveedores || []).find(p => p.id === r.proveedor_id)?.pais || r.pais || null;
+const CONS_EXCLUIR = ['numero_po', 'valor_po', 'materiales', 'observaciones', 'consolidada_con', 'estado_eta'];
+
+// Reglas para poder consolidar: mínimo 2 y todas del mismo país (proveedores_impo.pais).
+function consChequeo(rows) {
+  if (rows.length < 2) return { ok: false, tipo: 'min', msg: rows.length ? 'Selecciona al menos 2 POs para consolidar.' : 'Marca 2 o más POs activas para consolidarlas.' };
+  const sinPais = rows.filter(r => !normPais(paisReg(r)));
+  if (sinPais.length) return { ok: false, tipo: 'pais', msg: `No se puede consolidar: el proveedor de ${sinPais.map(r => r.numero_po).join(', ')} no tiene país registrado.` };
+  const g = new Map();
+  rows.forEach(r => { const k = normPais(paisReg(r)); if (!g.has(k)) g.set(k, { pais: paisReg(r), pos: [] }); g.get(k).pos.push(r.numero_po); });
+  if (g.size > 1) return { ok: false, tipo: 'pais', msg: 'No se pueden consolidar POs de países distintos: ' + [...g.values()].map(x => `${x.pais} (${x.pos.join(', ')})`).join(' · ') + '. Todas deben ser del mismo país.' };
+  return { ok: true, pais: [...g.values()][0].pais };
+}
+
+// Número de la consolidada: los números unidos con guion (1930 + 1934 → 1930-1934). Un número con sufijo o texto (1886-1, «… PARCIAL») se deja entero y se avisa.
+function consNumero(rows) {
+  const toks = [], avisos = [];
+  rows.forEach(r => {
+    const t = String(r.numero_po || '').trim(), parts = t.split('-');
+    if (parts.length && parts.every(p => /^\d{3,}$/.test(p))) parts.forEach(p => toks.push(p));
+    else { toks.push(t); avisos.push(`El número «${t}» no es solo números de OC (tiene sufijo o texto): quedó entero en el número unido; revísalo.`); }
+  });
+  const u = [...new Set(toks)].sort((a, b) => (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0) || a.localeCompare(b));
+  return { numero: u.join('-'), avisos };
+}
+
+// Materiales: se unen, sumando por código. Si el mismo código viene con unidades distintas no se suma (quedan separados y se avisa).
+function consMateriales(rows) {
+  const avisos = [], porCod = new Map();
+  rows.forEach(r => matList(r).forEach(m => { if (m.codigo) { if (!porCod.has(m.codigo)) porCod.set(m.codigo, []); porCod.get(m.codigo).push({ ...m, _po: r.numero_po }); } }));
+  const hecho = new Set(), out = [];
+  rows.forEach(r => matList(r).forEach(m => {
+    if (!m.codigo) { out.push({ codigo: null, descripcion: m.descripcion || null, cantidad: m.cantidad ?? null, unidad: m.unidad || null, desde: [{ po: r.numero_po, c: m.cantidad ?? null }] }); return; }
+    if (hecho.has(m.codigo)) return;
+    hecho.add(m.codigo);
+    const ls = porCod.get(m.codigo), unis = [...new Set(ls.map(l => l.unidad).filter(Boolean))];
+    if (unis.length > 1) {
+      avisos.push(`El código ${m.codigo} viene con unidades distintas (${unis.join(' / ')}): no se sumó, quedó en líneas separadas.`);
+      ls.forEach(l => out.push({ codigo: l.codigo, descripcion: l.descripcion || null, cantidad: l.cantidad ?? null, unidad: l.unidad || null, desde: [{ po: l._po, c: l.cantidad ?? null }] }));
+      return;
+    }
+    const known = ls.filter(l => l.cantidad !== null && l.cantidad !== undefined);
+    if (known.length < ls.length) avisos.push(`El código ${m.codigo} tiene una línea sin cantidad (${ls.filter(l => l.cantidad == null).map(l => 'PO ' + l._po).join(', ')}): la suma solo cuenta las que tienen.`);
+    const descs = [...new Set(ls.map(l => String(l.descripcion || '').trim().toUpperCase()).filter(Boolean))];
+    if (descs.length > 1) avisos.push(`El código ${m.codigo} tiene descripciones distintas en las POs; se dejó la de ${ls[0]._po}.`);
+    out.push({ codigo: m.codigo, descripcion: ls.find(l => l.descripcion)?.descripcion || null, cantidad: known.length ? Math.round(known.reduce((s, l) => s + Number(l.cantidad), 0) * 1000) / 1000 : null, unidad: unis[0] || null, desde: ls.map(l => ({ po: l._po, c: l.cantidad ?? null })) });
+  }));
+  return { lista: out, avisos };
+}
+
+// Compara cada campo entre las POs: igual (no se pregunta) / solo una tiene dato / conflicto (se pregunta).
+function consAnalizar(rows) {
+  const valDe = (f, r) => {
+    const v = r[f.k];
+    if (f.t === 'bool') return v === true ? true : null;     // «No» cuenta como sin dato
+    if (v === null || v === undefined || String(v).trim() === '') return null;
+    return f.t === 'number' ? Number(v) : String(v).trim();
+  };
+  const fmt = (f, v, r) => f.t === 'proveedor' ? r.proveedor : f.t === 'responsable' ? (r.responsable || '—') : f.t === 'date' ? fdate(v) : f.t === 'bool' ? (v ? 'Sí' : 'No') : f.t === 'number' ? fnum(v, 3) : String(v);
+  const campos = [];
+  FIELDS.filter(f => f.t !== 'computed' && !CONS_EXCLUIR.includes(f.k)).forEach(f => {
+    const por = rows.map(r => ({ r, v: valDe(f, r) }));
+    const dist = [];
+    por.filter(x => x.v !== null).forEach(x => {
+      let d = dist.find(y => y.v === x.v);
+      if (!d) { d = { v: x.v, lab: fmt(f, x.v, x.r), pos: [], fu: x.r[f.k + '_fuente'] || null }; dist.push(d); }
+      d.pos.push(x.r.numero_po);
+    });
+    if (!dist.length) return;                                           // todas vacías: no hay nada que decidir
+    const vacioPos = por.filter(x => x.v === null).map(x => x.r.numero_po);
+    const c = { f, dist, vacioPos, todos: por.map(x => x.v), estado: dist.length > 1 ? 'conflicto' : vacioPos.length ? 'solo' : 'igual', sugerido: null, nota: '' };
+    if (c.estado === 'solo' && f.t !== 'bool' && f.sec !== 'pago') { c.sugerido = 0; c.nota = `solo la PO ${dist[0].pos.join(', ')} tiene dato`; }
+    if (f.k === 'eta_segun_oc' && c.estado !== 'igual') {
+      const min = dist.map(d => d.v).sort()[0]; c.sugerido = dist.findIndex(d => d.v === min);
+      c.nota = c.estado === 'conflicto' ? 'propuesta: la fecha de entrega más cercana' : c.nota;
+    }
+    campos.push(c);
+  });
+  return { campos };
+}
+function consResolver(c, e) {
+  if (c.estado === 'igual') return { ok: true, v: c.dist[0].v, fu: c.dist[0].fu };
+  const s = e && e.sel; if (!s) return { pend: true };
+  if (s === '__vacio__') return { ok: true, v: null, fu: null };
+  if (s === '__suma__') return { ok: true, v: Math.round(c.todos.filter(x => x !== null).reduce((a, b) => a + b, 0) * 1000) / 1000, fu: null };
+  if (s === '__otro__') {
+    const t = String(e.otro || '').trim(); if (!t) return { pend: true };
+    if (c.f.t === 'date') { const d = parseFecha(t); return d ? { ok: true, v: d, fu: 'manual' } : { ok: false, err: `${c.f.label}: escribe la fecha como dd/mm/aaaa.` }; }
+    if (c.f.t === 'number') { const n = Number(t); return isNaN(n) || n < 0 ? { ok: false, err: `${c.f.label}: número no válido.` } : { ok: true, v: n, fu: null }; }
+    return { ok: true, v: t, fu: null };
+  }
+  const d = c.dist[Number(s)]; return d ? { ok: true, v: d.v, fu: d.fu } : { pend: true };
+}
+const consNecesitaElegir = c => c.estado !== 'igual';
+
+// Arma lo que se crearía. No escribe nada.
+function consConstruir(st) {
+  const fila = {}, pend = [], errs = [], warns = [];
+  st.an.campos.forEach(c => {
+    const r = consResolver(c, st.elec[c.f.k]);
+    if (r.pend) { pend.push(c.f.label); return; }
+    if (!r.ok) { errs.push(r.err); return; }
+    if (r.v !== null && r.v !== undefined) { fila[c.f.k] = r.v; if (CON_FUENTE.includes(c.f.k) && r.fu) fila[c.f.k + '_fuente'] = r.fu; }
+  });
+  fila.numero_po = String(st.numero || '').trim();
+  const vs = String(st.valor ?? '').trim();
+  if (vs !== '') { const n = Number(vs.replace(',', '.')); if (isNaN(n) || n < 0) errs.push('Valor PO: número no válido.'); else fila.valor_po = n; }
+  if (!st.valorOk) pend.push('Confirmar el valor PO');
+  if (String(st.obs || '').trim()) fila.observaciones = st.obs.trim();
+  if (String(st.cc || '').trim()) fila.consolidada_con = st.cc.trim();
+  if (st.mats.lista.length) fila.materiales = st.mats.lista.map(m => ({ codigo: m.codigo, descripcion: m.descripcion, cantidad: m.cantidad, unidad: m.unidad }));
+  const m = estadoPor(fila); if (!fila.estado_eta) fila.estado_eta = ['Cancelada'].includes(m) ? 'En producción' : m;
+  if (!fila.proveedor_id) errs.push('Falta el proveedor.');
+  if (!fila.numero_po) errs.push('Falta el número de la consolidada.');
+  else if (S.todas.some(r => String(r.numero_po).trim().toLowerCase() === fila.numero_po.toLowerCase())) errs.push(`Ya existe una PO con el número ${fila.numero_po}.`);
+  if (!errs.length && !pend.some(p => /proveedor|prioridad/i.test(p))) { const o = {}; WRITABLE.forEach(k => { o[k] = fila[k] ?? (k === 'factura_radicada' ? false : null); }); const v = validate(o); v.errs.forEach(x => { if (!errs.includes(x) && !/Ya existe/.test(x)) errs.push(x); }); warns.push(...v.warns); }
+  const est = [...new Set(st.rows.map(r => r._estado))];
+  if (est.length > 1) warns.push('Las POs están en estados distintos (' + st.rows.map(r => `${r.numero_po}: ${r._estado}`).join(', ') + '). El estado de la consolidada sale de las fechas que elijas.');
+  warns.push(...st.nu.avisos, ...st.mats.avisos);
+  const sinValor = st.rows.filter(r => r.valor_po === null || r.valor_po === undefined);
+  if (sinValor.length) warns.push(`Sin valor PO: ${sinValor.map(r => r.numero_po).join(', ')}. La suma solo cuenta las que tienen valor.`);
+  const marca = CONS_PREF + fila.numero_po;
+  const originales = st.rows.map(r => ({ id: r.id, numero_po: r.numero_po, consolidada_con_antes: r.consolidada_con || null, consolidada_con: marca + (r.consolidada_con ? ' | antes: ' + r.consolidada_con : '') }));
+  return { fila, pend, errs, warns, originales };
+}
+
+// ---------- pantalla
+function consBarUpdate() {
+  const bar = $('consBar'); if (!bar) return;
+  const rows = [...S.sel].map(id => S.rows.find(r => r.id === id)).filter(Boolean);
+  const chk = consChequeo(rows);
+  $('consInfo').textContent = rows.length ? `${rows.length} seleccionada${rows.length > 1 ? 's' : ''}` : 'Ninguna seleccionada';
+  $('btnCons').disabled = !chk.ok; $('btnCons').title = chk.ok ? 'Unir las POs seleccionadas en una sola fila (vista previa)' : chk.msg;
+  const m = $('consMsg'); m.textContent = chk.ok ? `Mismo país: ${chk.pais}.` : chk.msg; m.className = 'cons-msg ' + (chk.ok ? 'ok' : chk.tipo === 'pais' ? 'err' : '');
+  $('btnConsClear').classList.toggle('hidden', !rows.length);
+  document.querySelectorAll('#listBody tr[data-id]').forEach(tr => tr.classList.toggle('cons-sel', S.sel.has(tr.dataset.id)));
+}
+function consToggle(id, on) { if (on) S.sel.add(id); else S.sel.delete(id); consBarUpdate(); }
+
+function consOpcionesHtml(c, e) {
+  const o = [`<option value="">— Elige —</option>`];
+  c.dist.forEach((d, i) => o.push(`<option value="${i}"${e.sel === String(i) ? ' selected' : ''}>${esc(d.lab)} — PO ${esc(d.pos.join(', '))}</option>`));
+  if (c.vacioPos.length) o.push(`<option value="__vacio__"${e.sel === '__vacio__' ? ' selected' : ''}>(dejar vacío) — vacía en PO ${esc(c.vacioPos.join(', '))}</option>`);
+  if (c.f.t === 'number' && c.dist.length > 1) o.push(`<option value="__suma__"${e.sel === '__suma__' ? ' selected' : ''}>Sumar: ${fnum(c.todos.filter(x => x !== null).reduce((a, b) => a + b, 0), 3)}</option>`);
+  if (['date', 'number', 'text', 'textarea'].includes(c.f.t) || c.f.list) o.push(`<option value="__otro__"${e.sel === '__otro__' ? ' selected' : ''}>Escribir otro valor…</option>`);
+  return o.join('');
+}
+function consRender() {
+  const st = S.cons;
+  const pos = `<table class="mat-tbl"><thead><tr><th># PO</th><th>Proveedor</th><th>País</th><th>Estado</th><th class="num">Valor PO</th></tr></thead><tbody>${
+    st.rows.map(r => `<tr><td class="mono">${esc(r.numero_po)}</td><td>${esc(r.proveedor)}</td><td>${esc(paisReg(r) || '—')}</td><td>${esc(r._estado)}</td><td class="num">${fusd(r.valor_po)}</td></tr>`).join('')}</tbody></table>`;
+  const conf = st.an.campos.filter(consNecesitaElegir);
+  const secs = SECTIONS.map(([s, title]) => {
+    const cs = conf.filter(c => c.f.sec === s); if (!cs.length) return '';
+    return `<div class="cons-sec"><div class="cons-sec-t">${esc(title)}</div>${cs.map(c => {
+      const e = st.elec[c.f.k];
+      return `<div class="cons-row ${c.estado === 'conflicto' ? 'conf' : 'solo'}"><label for="cf_${c.f.k}">${esc(c.f.label)}${c.estado === 'conflicto' ? ' <span class="cons-tag c">distintos</span>' : ` <span class="cons-tag s">${esc(c.nota || 'solo una PO tiene dato')}</span>`}${c.estado === 'conflicto' && c.nota ? ` <span class="cons-tag s">${esc(c.nota)}</span>` : ''}</label>
+        <div><select class="inp" id="cf_${c.f.k}" data-cf="${c.f.k}">${consOpcionesHtml(c, e)}</select>
+        <input class="inp mt-1 ${e.sel === '__otro__' ? '' : 'hidden'}" data-cfo="${c.f.k}" placeholder="${c.f.t === 'date' ? 'dd/mm/aaaa' : 'Escribe el valor'}" value="${esc(e.otro || '')}"></div></div>`;
+    }).join('')}</div>`;
+  }).join('');
+  const iguales = st.an.campos.filter(c => c.estado === 'igual').map(c => `${esc(c.f.label)}: <b>${esc(c.dist[0].lab)}</b>`);
+  const sv = st.rows.map(r => `${esc(r.numero_po)}: ${fusd(r.valor_po)}`).join(' · ');
+  const mt = st.mats.lista.length ? `<table class="mat-tbl"><thead><tr><th>Código SAP</th><th>Descripción</th><th class="num">Cantidad total</th><th>Viene de</th></tr></thead><tbody>${
+    st.mats.lista.map(m => `<tr><td class="mono">${esc(m.codigo || '—')}</td><td>${esc(m.descripcion || '')}</td><td class="num">${m.cantidad == null ? '—' : fnum(m.cantidad, 3)}${m.unidad ? ' ' + esc(m.unidad) : ''}</td><td class="text-xs">${m.desde.map(d => `${esc(d.po)}: ${d.c == null ? '?' : fnum(d.c, 3)}`).join(' + ')}${m.desde.length > 1 ? ' <span class="cons-tag s">suma</span>' : ''}</td></tr>`).join('')}</tbody></table>`
+    : '<p class="text-xs text-slate-600">Ninguna de las POs tiene materiales registrados.</p>';
+  $('consBody').innerHTML = `
+    <div><div class="cons-h">POs seleccionadas · país ${esc(st.pais)}</div>${pos}</div>
+    <div><label class="lbl" for="consNumero">Número de la consolidada</label><input class="inp" id="consNumero" value="${esc(st.numero)}"><div class="text-xs text-slate-600 mt-1">Los números unidos con guion; puedes corregirlo.</div></div>
+    <div><div class="cons-h">Datos que no coinciden: elige cuál usar <span id="consPendTxt" class="cons-pend"></span></div>${secs || '<p class="text-xs text-slate-600">No hay datos en conflicto entre las POs.</p>'}</div>
+    ${iguales.length ? `<details class="cons-det"><summary>Datos iguales en todas las POs (${iguales.length}) — no se preguntan</summary><div class="text-xs mt-1">${iguales.join(' · ')}</div></details>` : ''}
+    <div><div class="cons-h">Valor PO (suma)</div><div class="text-xs text-slate-600 mb-1">${sv}</div>
+      <div class="flex items-center gap-3 flex-wrap"><input class="inp w-44" id="consValor" inputmode="decimal" value="${esc(st.valor)}"><label class="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" id="consValorOk"${st.valorOk ? ' checked' : ''}> Confirmo este valor PO (USD)</label></div></div>
+    <div><div class="cons-h">Materiales unidos (suma por código)</div>${mt}</div>
+    <div class="grid md:grid-cols-2 gap-4"><div><label class="lbl" for="consObs">Observaciones (unidas; editables)</label><textarea class="inp" rows="3" id="consObs">${esc(st.obs)}</textarea></div>
+      <div><label class="lbl" for="consCC">Consolidada con (texto previo de las originales; revísalo)</label><input class="inp" id="consCC" value="${esc(st.cc)}"></div></div>
+    <div id="consAvisos" class="space-y-1"></div>
+    <div id="consResultado"></div>`;
+}
+function consResultadoHtml(plan, st) {
+  const f = plan.fila, lis = [];
+  FIELDS.forEach(fl => {
+    if (fl.k === 'materiales' || !(fl.k in f)) return;
+    const v = f[fl.k]; lis.push(`<tr><td>${esc(fl.label)}</td><td>${fl.t === 'date' ? fdate(v) : fl.t === 'bool' ? (v ? 'Sí' : 'No') : fl.t === 'proveedor' ? esc(st.rows.find(r => r.proveedor_id === v)?.proveedor || v) : fl.t === 'responsable' ? esc(st.rows.find(r => r.responsable_id === v)?.responsable || v) : fl.k === 'valor_po' ? fusd(v) : fl.t === 'number' ? fnum(v, 3) : esc(String(v))}${f[fl.k + '_fuente'] ? ` <span class="text-xs text-slate-500">(fuente: ${esc(fuenteTxt(f[fl.k + '_fuente']))})</span>` : ''}</td></tr>`);
+  });
+  const ok = !plan.pend.length && !plan.errs.length;
+  return `<div class="cons-res ${st.confirmado ? 'done' : ''}">
+    <div class="cons-h">${st.confirmado ? 'Copia de prueba: NO se guardó nada. Esto es lo que se haría al confirmar:' : ok ? 'Así quedaría (aún sin confirmar):' : 'Así iría quedando (faltan decisiones):'}</div>
+    <div class="text-xs font-bold mt-2">1) Se crearía esta fila nueva (PO ${esc(f.numero_po || '—')}):</div>
+    <table class="mat-tbl"><tbody>${lis.join('')}<tr><td>Materiales</td><td>${(f.materiales || []).length} línea(s)</td></tr></tbody></table>
+    <div class="text-xs font-bold mt-3">2) Cambios en las POs originales (no se borran):</div>
+    <table class="mat-tbl"><thead><tr><th># PO</th><th>consolidada_con antes</th><th>consolidada_con después</th><th>Lista activa</th></tr></thead><tbody>${plan.originales.map(o => `<tr><td class="mono">${esc(o.numero_po)}</td><td>${esc(o.consolidada_con_antes || '—')}</td><td>${esc(o.consolidada_con)}</td><td>se oculta</td></tr>`).join('')}</tbody></table></div>`;
+}
+function consRefrescar() {
+  const st = S.cons; if (!st) return;
+  const plan = consConstruir(st); st.plan = plan;
+  const pt = $('consPendTxt'); if (pt) pt.textContent = plan.pend.length ? `· faltan ${plan.pend.length}: ${plan.pend.join(', ')}` : '· todo resuelto';
+  if (pt) pt.classList.toggle('ok', !plan.pend.length);
+  $('consAvisos').innerHTML = plan.errs.map(e => `<div class="cons-err">✖ ${esc(e)}</div>`).join('') + plan.warns.map(w => `<div class="cons-warn">⚠ ${esc(w)}</div>`).join('');
+  $('consResultado').innerHTML = consResultadoHtml(plan, st);
+  $('consOk').disabled = !!(plan.pend.length || plan.errs.length);
+  $('consOk').classList.toggle('opacity-60', $('consOk').disabled);
+}
+function consAbrir() {
+  const rows = [...S.sel].map(id => S.rows.find(r => r.id === id)).filter(Boolean);
+  const chk = consChequeo(rows);
+  if (!chk.ok) { toast(chk.msg, false); return; }           // sin vista previa si no cumple
+  const nu = consNumero(rows), mats = consMateriales(rows), an = consAnalizar(rows);
+  const conVal = rows.filter(r => r.valor_po !== null && r.valor_po !== undefined);
+  const obs = rows.filter(r => String(r.observaciones || '').trim()).map(r => `PO ${r.numero_po}: ${String(r.observaciones).trim()}`).join('\n');
+  const cc = [...new Set(rows.map(r => String(r.consolidada_con || '').trim()).filter(Boolean))].join(' | ');
+  S.cons = { rows, an, nu, mats, pais: chk.pais, numero: nu.numero, valor: conVal.length ? String(Math.round(conVal.reduce((s, r) => s + Number(r.valor_po), 0) * 100) / 100) : '', valorOk: false, obs, cc, elec: {}, confirmado: false };
+  an.campos.filter(consNecesitaElegir).forEach(c => { S.cons.elec[c.f.k] = { sel: c.sugerido !== null ? String(c.sugerido) : '', otro: '' }; });
+  $('consTitle').textContent = `Consolidar ${rows.length} POs · ${nu.numero}`;
+  consRender(); consRefrescar();
+  openModal($('modalCons'), null, $('consNumero'));
+}
+function consEvento(e) {
+  const st = S.cons; if (!st) return; const t = e.target;
+  if (t.matches('[data-cf]')) { st.elec[t.dataset.cf].sel = t.value; const o = document.querySelector(`[data-cfo="${t.dataset.cf}"]`); if (o) o.classList.toggle('hidden', t.value !== '__otro__'); }
+  else if (t.matches('[data-cfo]')) st.elec[t.dataset.cfo].otro = t.value;
+  else if (t.id === 'consNumero') st.numero = t.value;
+  else if (t.id === 'consValor') { st.valor = t.value; st.valorOk = false; $('consValorOk').checked = false; }
+  else if (t.id === 'consValorOk') st.valorOk = t.checked;
+  else if (t.id === 'consObs') st.obs = t.value;
+  else if (t.id === 'consCC') st.cc = t.value;
+  else return;
+  st.confirmado = false; consRefrescar();
+}
+async function consConfirmar() {
+  const st = S.cons, plan = st && st.plan; if (!plan || plan.pend.length || plan.errs.length) return;
+  if (S.testMode) { st.confirmado = true; consRefrescar(); toast('Copia de prueba: no se guardó nada. Abajo está lo que se haría.', false); $('consResultado').scrollIntoView({ block: 'nearest' }); return; }
+  const btn = $('consOk'); btn.disabled = true; btn.classList.add('opacity-60');
+  let creada = null;
+  try {
+    const out = await api('importaciones', { method: 'POST', body: plan.fila });                  // 1) crear la consolidada
+    creada = Array.isArray(out) && out[0] ? out[0] : null;
+    for (const o of plan.originales) {                                                             // 2) marcar las originales (no se borran)
+      const upd = await api('importaciones?id=eq.' + encodeURIComponent(o.id), { method: 'PATCH', body: { consolidada_con: o.consolidada_con, updated_at: new Date().toISOString() } });
+      if (Array.isArray(upd) && !upd.length) throw new Error(`No se actualizó la PO ${o.numero_po} (¿permisos?).`);
+    }
+    closeModal(); S.sel.clear(); toast(`PO ${plan.fila.numero_po} creada; ${plan.originales.length} originales marcadas.`);
+    await loadAll(); if (creada) openDetail(creada.id);
+  } catch (e) {
+    $('consAvisos').insertAdjacentHTML('afterbegin', `<div class="cons-err">✖ ${creada ? `Se creó la PO ${esc(plan.fila.numero_po)} pero no se pudieron marcar todas las originales: ` : 'No se pudo crear la consolidada: '}${esc(friendlyError(e))}</div>`);
+    if (creada) loadAll();
+  } finally { btn.disabled = false; btn.classList.remove('opacity-60'); }
+}
+
 // ------------------------------------------------------------------ KPI
 function aggregate(rows, keyFn) {
   const m = new Map();
@@ -1220,14 +1480,19 @@ document.addEventListener('DOMContentLoaded', () => {
     showTab(b.dataset.tab);
   }));
   ['fSearch'].forEach(id => $(id).addEventListener('input', renderList));
-  ['fResponsable', 'fProveedor', 'fPrioridad', 'fEstado', 'fTodas', 'fSoloVencidas', 'fSoloAtrasadas', 'fOrden'].forEach(id => $(id).addEventListener('change', renderList));
+  ['fResponsable', 'fProveedor', 'fPrioridad', 'fEstado', 'fTodas', 'fOcultas', 'fSoloVencidas', 'fSoloAtrasadas', 'fOrden'].forEach(id => $(id).addEventListener('change', renderList));
   $('btnReload').addEventListener('click', loadAll); $('btnRetry').addEventListener('click', () => (AUTH_REQUIRED && !SB) ? initAuth() : loadAll());
-  $('listBody').addEventListener('click', e => { if (e.target.closest('[data-clear]')) { clearFilters(); return; } const tr = e.target.closest('tr[data-id]'); if (tr) openDetail(tr.dataset.id); });
+  $('listBody').addEventListener('click', e => { const cell = e.target.closest('td.cons-cell'); if (cell) { const cb = cell.querySelector('[data-sel]'); if (cb) { if (e.target !== cb) cb.checked = !cb.checked; consToggle(cb.dataset.sel, cb.checked); } return; } if (e.target.closest('[data-clear]')) { clearFilters(); return; } const tr = e.target.closest('tr[data-id]'); if (tr) openDetail(tr.dataset.id); });
   $('tblVencidas').addEventListener('click', e => { const tr = e.target.closest('tr[data-id]'); if (tr) openDetail(tr.dataset.id); });
   ['listBody', 'tblVencidas'].forEach(id => $(id).addEventListener('keydown', e => {
     const tr = e.target.closest && e.target.closest('tr[data-id]');
     if (tr && e.target === tr && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openDetail(tr.dataset.id); }
   }));
+  $('btnCons').addEventListener('click', consAbrir);
+  $('btnConsClear').addEventListener('click', () => { S.sel.clear(); renderList(); });
+  $('consCancel').addEventListener('click', closeModal);
+  $('consOk').addEventListener('click', consConfirmar);
+  ['input', 'change'].forEach(ev => $('consBody').addEventListener(ev, consEvento));
   $('btnDetailToList').addEventListener('click', () => showTab('list'));
   $('btnBackList').addEventListener('click', () => showTab('list'));
   $('btnEditPo').addEventListener('click', () => S.current && openForm(S.current));

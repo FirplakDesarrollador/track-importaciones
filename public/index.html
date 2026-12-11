@@ -117,6 +117,9 @@
                     <label class="flex items-center gap-2 cursor-pointer font-semibold text-amber-800">
                         <input type="checkbox" id="fSoloAtrasadas" class="rounded"> Solo atrasadas
                     </label>
+                    <label class="flex items-center gap-2 cursor-pointer font-semibold text-indigo-700">
+                        <input type="checkbox" id="fOcultas" class="rounded"> Mostrar POs ya consolidadas (ocultas)
+                    </label>
                     <label class="flex items-center gap-2 font-semibold text-slate-700">Ordenar
                         <select id="fOrden" class="inp py-1 w-auto"><option value="atencion">Primero lo que necesita acción</option><option value="eta">Por ETA más cercana</option><option value="reciente">Por # PO, más nueva primero</option></select>
                     </label>
@@ -127,11 +130,19 @@
                 </button>
             </div>
         </div>
+        <div id="consBar" class="cons-bar" role="region" aria-label="Consolidar POs">
+            <span class="font-bold text-slate-800">Consolidar POs</span>
+            <span id="consInfo" class="text-slate-600">Ninguna seleccionada</span>
+            <button id="btnCons" type="button" class="cons-btn" disabled>Consolidar seleccionadas</button>
+            <button id="btnConsClear" type="button" class="cons-link hidden">Limpiar selección</button>
+            <span id="consMsg" class="cons-msg" role="status"></span>
+        </div>
         <div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
             <div class="overflow-x-auto">
                 <table class="w-full text-left text-xs sm:text-sm">
                     <thead class="bg-slate-50/80 text-slate-600 uppercase text-xs font-bold tracking-wider border-b border-slate-200">
                         <tr>
+                            <th class="px-2 py-3 w-8" title="Marca 2 o más POs activas del mismo país para consolidarlas"><span class="sr-only">Consolidar</span></th>
                             <th class="px-3 py-3"># PO · prioridad</th>
                             <th class="px-3 py-3">Proveedor</th>
                             <th class="px-3 py-3">Responsable</th>
@@ -282,6 +293,19 @@
         <div class="px-5 py-4 bg-slate-50 flex justify-end gap-3">
             <button id="splitCancel" type="button" class="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-200 rounded-xl">Cancelar</button>
             <button id="splitOk" type="button" class="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-bold shadow-sm">Crear parcial</button>
+        </div>
+    </div>
+</div>
+
+<div id="modalCons" role="dialog" aria-modal="true" aria-labelledby="consTitle" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-4xl w-full overflow-hidden">
+        <div class="px-5 py-4 border-b border-slate-100 flex items-center gap-2 bg-slate-50">
+            <h3 class="font-bold text-base text-slate-900" id="consTitle">Consolidar POs</h3>
+        </div>
+        <div class="p-5 text-sm text-slate-700 space-y-4 split-body" id="consBody"></div>
+        <div class="px-5 py-4 bg-slate-50 flex justify-end gap-3">
+            <button id="consCancel" type="button" class="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-200 rounded-xl">Cerrar</button>
+            <button id="consOk" type="button" class="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-bold shadow-sm" disabled>Confirmar consolidación</button>
         </div>
     </div>
 </div>
