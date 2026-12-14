@@ -46,7 +46,7 @@ ALLOWED = {
 WRITABLE_COLS = {
     "proveedor_id", "prioridad", "numero_po", "responsable_id", "fecha_envio_oc",
     "eta_segun_oc", "eta_estimada_fpk", "estado_eta", "condicion_pago", "valor_po",
-    "pagos", "anticipo1_fecha_pago", "anticipo2_momento", "anticipo2_fecha_pago", "factura_radicada",
+    "pagos", "eta_puerto", "eta_puerto_fuente", "fecha_estimada_salida", "anticipo1_fecha_pago", "anticipo2_momento", "anticipo2_fecha_pago", "factura_radicada",
     "embarcador", "tipo_carga", "cant_bultos", "peso_kg", "volumen_m3",
     "fecha_bodega_origen", "fecha_embarque", "fecha_llegada_puerto", "fecha_pago_impuestos", "fecha_levante",
     "fecha_salida_puerto", "fecha_llegada_firplak", "fecha_liquidacion", "fecha_traslado",

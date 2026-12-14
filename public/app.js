@@ -17,7 +17,7 @@ const FIELDS = [
   { k: 'responsable_id', sp: 'Responsable', label: 'Responsable', t: 'responsable', sec: 'po' },
   { k: 'fecha_envio_oc', sp: 'Fecha_Envio_OC', label: 'Fecha envío OC', t: 'date', sec: 'po' },
   { k: 'eta_segun_oc', sp: 'ETA_Segun_OC', label: 'ETA según OC', t: 'date', sec: 'po' },
-  { k: 'eta_estimada_fpk', sp: 'ETA_Estimada_FPK', label: 'ETA estimada por Firplak', t: 'date', sec: 'po' },
+  { k: 'eta_estimada_fpk', sp: 'ETA_Estimada_FPK', label: 'ETA Firplak (calculada)', t: 'date', sec: 'po', calc: true },
   { k: 'estado_eta', sp: 'Estado_ETA', label: 'Estado', t: 'select', opts: ESTADOS, req: true, sec: 'po' },
   { k: 'condicion_pago', sp: 'Condicion_Pago', label: 'Condición de pago', t: 'text', list: COND_PAGO_SUG, sec: 'pago' },
   { k: 'valor_po', sp: 'Valor_PO', label: 'Valor PO (USD)', t: 'number', step: '0.01', sec: 'pago' },
@@ -30,7 +30,9 @@ const FIELDS = [
   { k: 'peso_kg', sp: 'Peso_KG', label: 'Peso (kg)', t: 'number', step: '0.01', sec: 'carga' },
   { k: 'volumen_m3', sp: 'Volumen_M3', label: 'Volumen (m³)', t: 'number', step: '0.001', sec: 'carga' },
   { k: 'fecha_bodega_origen', sp: 'Fecha_Bodega_Orig', label: 'Fecha bodega origen', t: 'date', sec: 'hitos', hito: 'Bodega origen' },
+  { k: 'fecha_estimada_salida', sp: 'Fecha_Estimada_Salida', label: 'Fecha estimada de salida', t: 'date', sec: 'hitos' },
   { k: 'fecha_embarque', sp: 'Fecha_Embarque', label: 'Fecha embarque', t: 'date', sec: 'hitos', hito: 'Embarque' },
+  { k: 'eta_puerto', sp: 'ETA_Puerto', label: 'ETA puerto (naviera / Magnum)', t: 'date', sec: 'hitos' },
   { k: 'fecha_llegada_puerto', sp: 'Fecha_Llegada_Puerto', label: 'Fecha llegada a puerto', t: 'date', sec: 'hitos', hito: 'Llegada a puerto' },
   { k: 'fecha_pago_impuestos', sp: 'Fecha_Pago_Impuestos', label: 'Fecha pago de impuestos', t: 'date', sec: 'hitos', hito: 'Pago de impuestos' },
   { k: 'fecha_levante', sp: 'Fecha_Levante', label: 'Fecha levante', t: 'date', sec: 'hitos', hito: 'Levante' },
@@ -46,7 +48,7 @@ const FIELDS = [
 ];
 const HITOS = FIELDS.filter(f => f.hito);
 // Fechas que guardan su fuente en <campo>_fuente (manual, correo:<id>, aduanimex:<archivo>…) y quedan en importaciones_historial
-const CON_FUENTE = [...HITOS.map(h => h.k), 'factura_radicada_fecha'];
+const CON_FUENTE = [...HITOS.map(h => h.k), 'factura_radicada_fecha', 'eta_puerto'];
 const fuenteTxt = f => !f ? '' : f === 'manual' ? 'Registro manual' : f.startsWith('correo:') ? 'Correo' : f.startsWith('aduanimex:') ? 'Reporte Aduanimex' : f.startsWith('appcontabilidad:') ? 'App de contabilidad (radicado ' + f.slice(16) + ')' : f === 'regla_liquidacion' ? 'Regla: igual a la liquidación' : f === 'regla_llegada+1habil' ? 'Regla: día hábil siguiente a la llegada' : f;
 
 
@@ -83,6 +85,8 @@ function chipsAlertasHtml(r) {
   else a.items.filter(i => i.nivel !== 'info').forEach(i => out.push(`<span class="d-chip ${i.nivel === 'roja' ? 'roja' : 'aviso'}">${i.nivel === 'roja' ? '⚠' : '•'} ${esc(i.txt.replace(/\.$/, ''))}</span>`));
   const fa = r._factura !== undefined ? r._factura : facturaAlerta(r);
   if (fa) out.push(`<span class="d-chip ${fa.nivel === 'alerta' ? 'factura' : 'gris'}" title="${esc(fa.txt)}">▤ ${fa.nivel === 'alerta' ? 'Factura aún no radicada' : 'Revisar casilla de factura'}</span>`);
+  const e = r._eta || etaCalcDe(r);
+  if (e.retraso) out.unshift(retrasoChip(r));
   if (r._venc) out.push('<span class="d-chip roja">ETA vencida</span>');
   return { html: out.join(''), n: out.length };
 }
@@ -93,9 +97,10 @@ function seccionHtml(id, titulo, cuerpo, abierta, badge) {
 function renderFichaNueva(r) {
   // ---- fechas grandes
   const emb = r.fecha_embarque ? fdate(r.fecha_embarque) : null;
-  const etaHtml = (r.eta_estimada_fpk || etaCalcDe(r).fecha) ? etaDetalleHtml(r) : null;
+  const etaE = r._eta || etaCalcDe(r), etaHtml = etaE.fecha ? etaDetalleHtml(r) : (etaE.sinRegla ? '<span class="sin">sin fecha</span><div class="text-xs text-slate-600 font-normal">Sin regla / falta dato: ' + esc(etaE.motivo) + '</div>' : null);
   $('dFechasClave').innerHTML = `
-    <div class="d-fecha"><div class="d-fecha-k">Fecha de embarque</div><div class="d-fecha-v ${emb ? '' : 'sin'}">${emb || 'sin fecha'}</div></div>
+    <div class="d-fecha"><div class="d-fecha-k">Fecha de embarque</div><div class="d-fecha-v ${emb ? '' : 'sin'}">${emb || 'sin fecha'}</div>
+      <div class="d-fecha-sub">Salida estimada: <b>${r.fecha_estimada_salida ? fdate(r.fecha_estimada_salida) : 'sin fecha'}</b> · ETA puerto: <b>${r.eta_puerto ? fdate(r.eta_puerto) : 'sin fecha'}</b>${r.eta_puerto_fuente ? ` <span class="text-slate-500">(${esc(fuenteTxt(r.eta_puerto_fuente))})</span>` : ''}${r.fecha_llegada_puerto ? ` · Llegó a puerto: <b>${fdate(r.fecha_llegada_puerto)}</b>` : ''}</div></div>
     <div class="d-fecha"><div class="d-fecha-k">Fecha estimada de llegada (ETA Firplak)</div><div class="d-fecha-v eta ${etaHtml ? '' : 'sin'}">${etaHtml || 'sin fecha'}</div>
       <div class="d-fecha-sub">ETA según OC: <b>${r.eta_segun_oc ? fdate(r.eta_segun_oc) : 'sin fecha'}</b></div></div>`;
   // ---- resumen corto
@@ -108,9 +113,9 @@ function renderFichaNueva(r) {
 
   // ---- secciones
   const a = r._pago || pagoAlertas(r), fa = r._factura !== undefined ? r._factura : facturaAlerta(r);
-  const hayAlertas = !!(a.top || fa);
-  const nAlert = a.items.filter(i => i.nivel !== 'info').length + (fa ? 1 : 0);
-  const badgeAl = hayAlertas ? `<span class="d-chip ${a.top === 'roja' ? 'roja' : fa && fa.nivel === 'alerta' && !a.top ? 'factura' : a.top === 'aviso' ? 'aviso' : 'gris'}">${nAlert} alerta${nAlert > 1 ? 's' : ''}</span>` : '';
+  const hayAlertas = !!(a.top || fa || etaE.retraso);
+  const nAlert = a.items.filter(i => i.nivel !== 'info').length + (fa ? 1 : 0) + (etaE.retraso ? 1 : 0);
+  const badgeAl = hayAlertas ? `<span class="d-chip ${a.top === 'roja' || etaE.retraso ? 'roja' : fa && fa.nivel === 'alerta' && !a.top ? 'factura' : a.top === 'aviso' ? 'aviso' : 'gris'}">${nAlert} alerta${nAlert > 1 ? 's' : ''}</span>` : '';
   const mats = matList(r);
   const pagoHtml = `<div id="slot_pagos"></div>`;
   const secs = [
@@ -119,7 +124,7 @@ function renderFichaNueva(r) {
     seccionHtml('pagos', 'Pagos y alertas de pago', pagoHtml, D_OPEN.pagos ?? false, `<span class="d-count">${pagosReg(r).length} pago${pagosReg(r).length !== 1 ? 's' : ''}</span>`),
     seccionHtml('factura', 'Factura', grupoCampos(['factura_radicada', 'factura_radicada_fecha'], r) + `<div id="slot_factura"></div>`, D_OPEN.factura ?? false),
     seccionHtml('logistica', 'Logística / aduana', `<div class="flex items-start justify-between mb-3 gap-3"><div><div class="text-sm font-bold text-slate-900">Línea de tiempo de la importación (10 hitos)</div><div class="text-xs text-slate-500">Desde bodega en origen hasta traslado. Entre hitos se muestran los días transcurridos.</div></div><div id="slot_lead" class="text-right"></div></div><div id="slot_stepper"></div><div id="slot_stepperWarn"></div>
-        <div class="mt-4">${grupoCampos(['fecha_envio_oc', 'fecha_bodega_origen', 'fecha_embarque', 'fecha_llegada_puerto', 'fecha_pago_impuestos', 'fecha_levante', 'fecha_salida_puerto', 'fecha_llegada_firplak', 'fecha_entrega_conteo', 'fecha_liquidacion', 'fecha_traslado', 'embarcador', 'cant_bultos', 'eta_segun_oc', 'eta_estimada_fpk', 'leadtime_real_dias', 'consolidada_con', 'prioridad', 'estado_eta', 'proveedor_id', 'numero_po'], r)}</div>`, D_OPEN.logistica ?? false),
+        <div class="mt-4">${grupoCampos(['fecha_envio_oc', 'fecha_bodega_origen', 'fecha_estimada_salida', 'fecha_embarque', 'eta_puerto', 'fecha_llegada_puerto', 'fecha_pago_impuestos', 'fecha_levante', 'fecha_salida_puerto', 'fecha_llegada_firplak', 'fecha_entrega_conteo', 'fecha_liquidacion', 'fecha_traslado', 'embarcador', 'cant_bultos', 'eta_segun_oc', 'eta_estimada_fpk', 'leadtime_real_dias', 'consolidada_con', 'prioridad', 'estado_eta', 'proveedor_id', 'numero_po'], r)}</div>`, D_OPEN.logistica ?? false),
     seccionHtml('peso', 'Peso / volumen', grupoCampos(['peso_kg', 'volumen_m3'], r), D_OPEN.peso ?? false),
     seccionHtml('obs', 'Observaciones', grupoCampos(['observaciones'], r), D_OPEN.obs ?? false),
     seccionHtml('historial', 'Historial', '<div id="slot_hist"></div>', D_OPEN.historial ?? false),
@@ -132,6 +137,7 @@ function renderFichaNueva(r) {
   const pg = $('pagos');
   $('slot_pagos').appendChild(pg);
   repartirPagos(r);
+  if (etaE.retraso) { const al = $('slot_alertas'); if (al.querySelector('p.text-sm') && /Sin alertas/.test(al.textContent)) al.innerHTML = ''; al.insertAdjacentHTML('afterbegin', `<div class="p-2.5 rounded-lg border text-sm bg-rose-50 border-rose-300 text-rose-900 mb-1.5"><b>⚓ Retraso en puerto:</b> ${etaE.retraso} día${etaE.retraso > 1 ? 's' : ''}. La carga llegó a puerto el ${fdate(filaEta(r).fecha_llegada_puerto)}${filaEta(r).fecha_salida_puerto ? ` (salió de puerto el ${fdate(filaEta(r).fecha_salida_puerto)})` : ''} y la ETA calculada era ${fdate(etaE.calculada)}; mientras no llegue a Firplak, la ETA se corre a hoy.</div>`); }
   document.querySelectorAll('#dSecciones details.d-sec').forEach(d => d.addEventListener('toggle', () => { D_OPEN[d.dataset.sec] = d.open; }));
 }
 // Reparte el panel de pagos ya dibujado: los avisos van a «Alertas», la tarjeta de factura a «Factura», y la condición y el registro quedan en «Pagos». No cambia ningún contenido.
@@ -359,40 +365,71 @@ function estadoPor(r) {
   }
   return m || 'En producción';
 }
-const etaRef = r => r.eta_estimada_fpk || r.eta_segun_oc || null;
-
-// ------------------------------------------------------------------ ETA calculada (paso 2)
-// «ETA estimada por Firplak» = fecha de embarque + días calendario, según tipo de carga y país del proveedor (proveedores_impo.pais).
-// Reglas acordadas por Catalina. Lo que no está aquí NO se calcula (no se inventa).
-const ETA_REGLAS = {
-  Express: { '*': 8 },                                   // todos los países
-  Air:     { usa: 10, china: 15, canada: 10 },           // Canadá solo Air: regla de Air USA
-  LCL:     { china: 50, usa: 15, alemania: 30 },
-  FCL20:   { china: 50 },
-  FCL40:   { china: 50 },
-};
+// ------------------------------------------------------------------ ETA Firplak dinámica (Catalina, 14/12/2026)
+// La ETA Firplak (eta_estimada_fpk) SIEMPRE se calcula; no hay ETA manual. Días calendario.
+// a) Grupos por puerto: base = llegada a puerto real, si no ETA puerto (naviera/Magnum).
+//    Sin ninguna de las dos pero con embarque (real o estimado): regla del paso 2 desde el embarque («estimada por embarque»).
+// b) Grupos por salida de origen: base = embarque real, si no fecha estimada de salida.
+// c) Otra combinación o sin fecha base: sin regla; se deja la ETA guardada.
+// d) Retraso en puerto: hay llegada a puerto real, no hay llegada a Firplak y hoy ya pasó la ETA → la ETA es hoy y se avisa.
+// e) Con llegada a Firplak manda la fecha real.
+const ETA_PUERTO = { china: { LCL: 12, FCL: 10 }, usa: { LCL: 10, Air: 8 }, alemania: { LCL: 10 } };
+const ETA_PUERTO_EMB = { china: { LCL: 50, FCL: 50 }, usa: { LCL: 15, Air: 10 }, alemania: { LCL: 30 } };   // respaldo: regla del paso 2 desde el embarque
+const ETA_SALIDA = { china: { Express: 6, Air: 12 }, usa: { Express: 3 }, canada: { Air: 6, Express: 5 }, taiwan: { Express: 6 } };
+const TIPO_TXT = { LCL: 'LCL', FCL: 'FCL', Air: 'Aéreo', Express: 'Express' };
+const PAIS_TXT = { china: 'China', usa: 'USA', alemania: 'Alemania', canada: 'Canadá', taiwan: 'Taiwán' };
+const normTipo = t => { const s = String(t || '').trim(); return /^FCL/i.test(s) ? 'FCL' : /^(air|a[eé]reo)$/i.test(s) ? 'Air' : /^express$/i.test(s) ? 'Express' : /^LCL$/i.test(s) ? 'LCL' : s || null; };
 const normPais = p => String(p || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
 const sumarDias = (iso, n) => new Date((dnum(iso) + n) * 86400000).toISOString().slice(0, 10);   // días calendario
 const paisDe = (provId, r) => (S.proveedores || []).find(p => p.id === provId)?.pais || r?.pais || null;
-// o: { fecha_embarque, tipo_carga, eta_segun_oc }  →  { fecha, dias, regla, nota } o { fecha: null, motivo, usaOC }
-function etaCalculada(o, pais) {
-  if (!o.fecha_embarque) return { fecha: null, usaOC: true, motivo: 'Sin fecha de embarque: la ETA se queda en la fecha de entrega de la OC (ETA según OC).' };
-  if (!o.tipo_carga) return { fecha: null, motivo: 'Sin tipo de carga: no se puede calcular.' };
-  const reglas = ETA_REGLAS[o.tipo_carga];
-  if (!reglas) return { fecha: null, motivo: `Tipo de carga «${o.tipo_carga}» sin regla.` };
-  const k = normPais(pais);
-  let dias = reglas['*'];
-  if (dias === undefined) {
-    if (!k) return { fecha: null, motivo: 'El proveedor no tiene país registrado: no se puede calcular.' };
-    dias = reglas[k];
+// o: fila con las fechas (fecha_llegada_firplak, fecha_llegada_puerto, eta_puerto, fecha_embarque, fecha_estimada_salida, tipo_carga, eta_estimada_fpk)
+// → { fecha, base, baseFecha, dias, regla, grupo, txt, retraso, sinRegla, motivo }
+function etaDinamica(o, pais, hoy) {
+  hoy = hoy || todayBog();
+  const k = normPais(pais), t = normTipo(o.tipo_carga), combo = `${PAIS_TXT[k] || pais || '¿país?'} ${TIPO_TXT[t] || t || '¿tipo de carga?'}`;
+  if (o.fecha_llegada_firplak) return { fecha: o.fecha_llegada_firplak, base: 'Llegada real a Firplak', baseFecha: o.fecha_llegada_firplak, dias: 0, regla: 'real', grupo: 'real', txt: `Llegada real a Firplak ${fdate(o.fecha_llegada_firplak)}` };
+  const sinRegla = motivo => ({ fecha: o.eta_estimada_fpk || null, sinRegla: true, regla: 'sin regla / falta dato', motivo, txt: `Sin regla / falta dato: ${motivo}${o.eta_estimada_fpk ? ' Se deja la ETA guardada.' : ''}` });
+  if (!k) return sinRegla('el proveedor no tiene país registrado.');
+  if (!t) return sinRegla('falta el tipo de carga.');
+  let res = null;
+  if (ETA_PUERTO[k] && ETA_PUERTO[k][t] !== undefined) {
+    const d = ETA_PUERTO[k][t];
+    if (o.fecha_llegada_puerto) res = { base: 'Llegada a puerto (real)', baseFecha: o.fecha_llegada_puerto, dias: d, grupo: 'puerto' };
+    else if (o.eta_puerto) res = { base: 'ETA puerto', baseFecha: o.eta_puerto, dias: d, grupo: 'puerto' };
+    else {
+      const de = ETA_PUERTO_EMB[k] && ETA_PUERTO_EMB[k][t], be = o.fecha_embarque || o.fecha_estimada_salida;
+      if (de !== undefined && be) res = { base: o.fecha_embarque ? 'Embarque (real)' : 'Salida estimada', baseFecha: be, dias: de, grupo: 'embarque', porEmbarque: true };
+      else return sinRegla(`${combo} se calcula desde la llegada a puerto o la ETA puerto, y no hay ninguna${de !== undefined ? ' (ni embarque)' : ''}.`);
+    }
+  } else if (ETA_SALIDA[k] && ETA_SALIDA[k][t] !== undefined) {
+    const d = ETA_SALIDA[k][t];
+    if (o.fecha_embarque) res = { base: 'Embarque (real)', baseFecha: o.fecha_embarque, dias: d, grupo: 'salida' };
+    else if (o.fecha_estimada_salida) res = { base: 'Salida estimada', baseFecha: o.fecha_estimada_salida, dias: d, grupo: 'salida' };
+    else return sinRegla(`${combo} se calcula desde el embarque o la salida estimada, y no hay ninguna.`);
+  } else return sinRegla(`no hay regla para ${combo}.`);
+  res.fecha = sumarDias(res.baseFecha, res.dias);
+  res.regla = `${combo} +${res.dias} d${res.porEmbarque ? ' (estimada por embarque)' : ''}`;
+  res.txt = `${res.base} ${fdate(res.baseFecha)} + ${res.dias} días (${combo}${res.porEmbarque ? ', estimada por embarque' : ''})`;
+  if (o.fecha_llegada_puerto && res.fecha < hoy) {
+    const n = ddiff(hoy, res.fecha);
+    res.calculada = res.fecha; res.fecha = hoy; res.retraso = n;
+    res.txt += ` = ${fdate(res.calculada)}; ya pasó y ${o.fecha_salida_puerto ? `aún no llega a Firplak (salió de puerto el ${fdate(o.fecha_salida_puerto)})` : 'la carga sigue en puerto'}: la ETA se corre a hoy (retraso ${n} d).`;
   }
-  if (dias === undefined) return { fecha: null, motivo: `Sin regla acordada para ${o.tipo_carga} · ${pais}: no se calcula.` };
-  // Canadá: normalmente Express (+8, todos los países). Air Canadá sale desde Miami: +10, contando desde la fecha_embarque registrada (aclaración de Catalina, 11/12/2026).
-  const airCanada = o.tipo_carga === 'Air' && k === 'canada';
-  const nota = '';   // Canadá Express: embarque + 8 d como Express de cualquier país, sin pasar por Miami (Catalina, 11/12/2026): sin aviso.
-  return { fecha: sumarDias(o.fecha_embarque, dias), dias, regla: airCanada ? 'Air Canadá (sale de Miami)' : `${o.tipo_carga}${reglas['*'] !== undefined ? ' (todos los países)' : ' · ' + pais}`, nota };
+  return res;
 }
-const etaCalcDe = r => etaCalculada(r, r.pais);
+// Consolidadas: las originales marcadas «Consolidada en N» usan las fechas de la fila consolidada N.
+function filaEta(r) {
+  if (typeof esConsolidada === 'function' && esConsolidada(r) && S.todas) {
+    const n = String(r.consolidada_con).trim().slice(CONS_PREF.length).split(' | ')[0].trim().toLowerCase();
+    const c = S.todas.find(x => String(x.numero_po || '').trim().toLowerCase() === n);
+    if (c) return { ...r, ...Object.fromEntries(['fecha_llegada_firplak', 'fecha_llegada_puerto', 'fecha_salida_puerto', 'eta_puerto', 'fecha_embarque', 'fecha_estimada_salida', 'tipo_carga'].map(k => [k, c[k]])), _etaDe: c.numero_po };
+  }
+  return r;
+}
+const etaCalcDe = r => { const f = filaEta(r), e = etaDinamica(f, r.pais); if (f._etaDe) e.de = f._etaDe; return e; };
+// Compatibilidad: la consolidación y el formulario piden la ETA con etaCalculada(o, pais).
+function etaCalculada(o, pais) { const e = etaDinamica(o, pais); return e.sinRegla ? { fecha: null, motivo: e.motivo, sinRegla: true } : e; }
+const etaRef = r => (r._eta ? r._eta.fecha : etaCalcDe(r).fecha) || r.eta_segun_oc || null;
 const vencidaPor = r => !CERRADOS.includes(estadoPor(r)) && !r.fecha_llegada_firplak && !!etaRef(r) && etaRef(r) < todayBog();
 function evaluarEstancamiento(r) {
   if (CERRADOS.includes(estadoPor(r))) return { nivel: 'cerrada' };
@@ -850,7 +887,8 @@ async function loadAll() {
     ]);
     // Las originales ya consolidadas (consolidada_con = «Consolidada en N») no se borran: salen de la lista activa y de las cifras. S.todas las conserva.
     S.todas = (rows || []).map(r => ({ ...r, _estado: estadoPor(r), _venc: vencidaPor(r), _est: evaluarEstancamiento(r), _cons: esConsolidada(r) }));
-    S.todas.forEach(r => { r._pago = pagoAlertas(r); r._factura = facturaAlerta(r); });
+    S.todas.forEach(r => { r._eta = etaCalcDe(r); });
+    S.todas.forEach(r => { r._venc = vencidaPor(r); r._pago = pagoAlertas(r); r._factura = facturaAlerta(r); });
     S.rows = S.todas.filter(r => !r._cons);
     S.sel = new Set([...S.sel].filter(id => S.rows.some(r => r.id === id)));
     S.responsables = (resp || []).filter(r => r.activo !== false);
@@ -949,7 +987,7 @@ function renderList() {
       <td class="px-3 py-2.5 font-bold text-slate-900 min-w-[110px] max-w-[160px] break-words">${r._venc ? '<span class="text-rose-600 text-xs" title="Vencida">⚠</span> ' : ''}${esc(r.numero_po)}<div class="mt-1 font-normal">${badgePrio(r.prioridad)}</div>${r._cons ? `<div class="text-xs font-semibold text-indigo-700">${esc(r.consolidada_con)}</div>` : ''}</td>
       <td class="px-3 py-2.5 min-w-[180px] max-w-[260px]"><div class="font-medium text-slate-800 text-xs sm:text-sm">${esc(r.proveedor)}</div><div class="text-xs text-slate-500">${esc(r.pais || '')}</div>${matSummary(r)}</td>
       <td class="px-3 py-2.5 text-slate-700">${esc(r.responsable || '—')}</td>
-      <td class="px-3 py-2.5 whitespace-nowrap">${badgeEstado(r._estado)}${CERRADOS.includes(r._estado) ? '' : pagosMini(r)}</td>
+      <td class="px-3 py-2.5 whitespace-nowrap">${badgeEstado(r._estado)}${CERRADOS.includes(r._estado) ? '' : (retrasoChip(r) ? '<div class="mt-1">' + retrasoChip(r) + '</div>' : '') + pagosMini(r)}</td>
       <td class="px-3 py-2.5 text-xs">${hitoActualHtml(r)}</td>
       <td class="px-3 py-2.5 whitespace-nowrap text-slate-700"><div title="ETA estimada FPK">${etaListaHtml(r)}</div><div class="text-xs text-slate-600" title="ETA según OC">OC ${fdate(r.eta_segun_oc)}</div></td>
       <td class="px-3 py-2.5 text-slate-600"><div>${esc(r.embarcador || '—')}</div>${r.tipo_carga ? `<span class="px-1.5 py-0.5 bg-slate-100 rounded text-xs font-semibold text-slate-600">${esc(r.tipo_carga)}</span>` : ''}</td>
@@ -963,21 +1001,19 @@ function openDetail(id) {
   S.current = S.todas.find(r => r.id === id) || null;
   renderDetail(); showTab('detail');
 }
+const ETA_BASE_CORTA = { 'Llegada a puerto (real)': 'puerto', 'ETA puerto': 'ETA puerto', 'Embarque (real)': 'embarque', 'Salida estimada': 'salida est.', 'Llegada real a Firplak': 'real' };
 function etaListaHtml(r) {
-  if (r.eta_estimada_fpk) return fdate(r.eta_estimada_fpk);
-  const c = etaCalcDe(r);
-  return c.fecha ? `<span class="eta-calc-txt" title="Calculada: embarque + ${c.dias} d (${esc(c.regla)}). Aún no guardada.">${fdate(c.fecha)}</span> <span class="text-xs text-slate-600">calc.</span>` : '—';
+  const e = r._eta || etaCalcDe(r);
+  if (!e.fecha) return '—';
+  const tag = e.sinRegla ? 'guardada' : (ETA_BASE_CORTA[e.base] || '') + (e.porEmbarque ? ' (emb.)' : '');
+  return `<span title="${esc(e.txt)}">${fdate(e.fecha)}</span> <span class="text-xs ${e.sinRegla ? 'text-amber-700' : 'text-slate-500'}">${esc(tag)}</span>`;
 }
+function retrasoChip(r) { const e = r._eta || etaCalcDe(r); return e.retraso ? `<span class="d-chip roja" title="${esc(e.txt)}">⚓ Retraso en puerto: ${e.retraso} d</span>` : ''; }
 function etaDetalleHtml(r) {
-  const c = etaCalcDe(r), v = r.eta_estimada_fpk;
+  const e = r._eta || etaCalcDe(r);
   const sub = t => `<div class="text-xs text-slate-600 font-normal">${t}</div>`;
-  if (v) {
-    if (!c.fecha) return fdate(v);
-    const d = ddiff(c.fecha, v);
-    return fdate(v) + sub(`Regla (${esc(c.regla)}, +${c.dias} d): ${fdate(c.fecha)}${d ? ` · ${Math.abs(d)} d ${d > 0 ? 'después' : 'antes'} de la guardada` : ' · coincide'}`) + (c.nota ? sub(esc(c.nota)) : '');
-  }
-  if (c.fecha) return `<span class="eta-calc-txt">${fdate(c.fecha)}</span> <span class="text-xs text-slate-600 font-normal">(calculada, aún no guardada)</span>` + sub(`Embarque ${fdate(r.fecha_embarque)} + ${c.dias} d (${esc(c.regla)})`) + (c.nota ? sub(esc(c.nota)) : '');
-  return '—' + sub(esc(c.motivo));
+  if (e.sinRegla) return (e.fecha ? fdate(e.fecha) + ' <span class="text-xs text-amber-700 font-normal">(guardada)</span>' : '—') + sub('Sin regla / falta dato: ' + esc(e.motivo));
+  return fdate(e.fecha) + sub('Calculada desde: ' + esc(e.txt) + (e.de ? ` · fechas de la consolidada ${esc(e.de)}` : ''));
 }
 function fieldDisplay(f, r) {
   const v = r[f.k];
@@ -1067,7 +1103,7 @@ function inputHtml(f) {
     case 'responsable': ctl = `<select ${base}><option value="">— Sin asignar —</option>${S.responsables.map(r => `<option value="${esc(r.id)}">${esc(r.nombre)}</option>`).join('')}</select><div id="respHint" class="text-xs text-slate-600 mt-1"></div>`; break;
     case 'select': ctl = `<select ${base}>${f.blank ? '<option value="">—</option>' : ''}${f.opts.map(o => `<option value="${esc(o)}">${esc(o)}</option>`).join('')}</select>`; break;
     case 'bool': ctl = `<select ${base}><option value="false">No</option><option value="true">Sí</option></select>`; break;
-    case 'date': ctl = `<input type="text" inputmode="numeric" placeholder="dd/mm/aaaa" maxlength="10" autocomplete="off" data-fecha ${base}>`; break;
+    case 'date': ctl = f.calc ? `<input type="text" readonly tabindex="-1" class="inp eta-ro" id="${id}" name="${f.k}" aria-describedby="etaCalcHint">` : `<input type="text" inputmode="numeric" placeholder="dd/mm/aaaa" maxlength="10" autocomplete="off" data-fecha ${base}>`; break;
     case 'number': ctl = `<input type="number" min="0" step="${f.step}" ${base}>`; break;
     case 'textarea': ctl = `<textarea rows="3" ${base}></textarea>`; break;
     case 'materiales': ctl = `${ocLoaderHtml()}<div id="${id}" class="mat-editor"><div class="mat-row mat-head"><span>Código SAP</span><span>Descripción</span><span>Cantidad</span><span>Unidad</span><span></span></div><div class="mat-rows"></div><button type="button" class="mat-add" id="btnMatAdd">+ Agregar línea</button></div>`; break;
@@ -1102,33 +1138,19 @@ function onProveedorChange() {
     $('respHint').textContent = n ? `Asignado por reparto: ${n.nombre}${S.provFallback ? ' (estimado)' : ''}. Puedes cambiarlo.` : '';
   }
 }
-// Sugiere/precarga la ETA calculada en el formulario. Reglas: una ETA ya escrita (guardada o tecleada) NO se pisa;
-// solo se rellena sola si el campo está vacío o si lo llenó este mismo cálculo y la persona no lo ha tocado.
-function etaSync(noFill) {
+// ETA Firplak en el formulario: siempre la calculada (no se escribe a mano). Se recalcula con cada cambio de fechas, tipo de carga o proveedor.
+function etaSync() {
   const el = $('in_eta_estimada_fpk'), hint = $('etaCalcHint'); if (!el || !hint) return;
-  const o = { fecha_embarque: parseFecha($('in_fecha_embarque').value) || null, tipo_carga: $('in_tipo_carga').value, eta_segun_oc: parseFecha($('in_eta_segun_oc').value) || null };
-  const prov = $('in_proveedor_id').value, pais = paisDe(prov, S.editing);
-  const c = etaCalculada(o, prov ? pais : null);
-  const vacio = !el.value.trim(), auto = el.dataset.auto === '1';
-  if (!noFill) {
-    if (c.fecha && (vacio || auto)) { el.value = fdate(c.fecha); el.dataset.auto = '1'; }
-    else if (!c.fecha && auto) { el.value = ''; el.dataset.auto = ''; }
-  }
-  el.classList.toggle('eta-auto', el.dataset.auto === '1' && !!el.value.trim());
-  const actual = parseFecha(el.value) || null;
-  let h = '';
-  if (el.dataset.auto === '1' && c.fecha && actual === c.fecha) {
-    h = `<b>Calculada</b>: embarque ${fdate(o.fecha_embarque)} + ${c.dias} d (${esc(c.regla)}). Puedes cambiarla: lo que escribas manda.`;
-  } else if (c.fecha) {
-    const d = actual ? ddiff(c.fecha, actual) : null;
-    h = actual
-      ? `ETA escrita (se respeta). Con la regla (${esc(c.regla)}, +${c.dias} d) sería ${fdate(c.fecha)}${d ? ` (${Math.abs(d)} d ${d > 0 ? 'después' : 'antes'} de la tuya)` : ' (igual)'}. <button type="button" class="eta-use" data-eta-use="${c.fecha}">Usar la calculada</button>`
-      : `Con la regla (${esc(c.regla)}, +${c.dias} d) sería ${fdate(c.fecha)}. <button type="button" class="eta-use" data-eta-use="${c.fecha}">Usar la calculada</button>`;
-  } else {
-    h = esc(c.motivo) + (c.usaOC && o.eta_segun_oc ? ` Hoy: ${fdate(o.eta_segun_oc)}.` : '');
-  }
-  if (c.nota) h += ` <span class="eta-nota">${esc(c.nota)}</span>`;
-  if (hint.innerHTML !== h) hint.innerHTML = h;   // no reescribir si no cambió: si no, se pierde el clic en «Usar la calculada» al salir del campo
+  const g = k => { const x = $('in_' + k); return x ? (parseFecha(x.value) || null) : null; };
+  const o = { fecha_llegada_firplak: g('fecha_llegada_firplak'), fecha_llegada_puerto: g('fecha_llegada_puerto'), eta_puerto: g('eta_puerto'), fecha_embarque: g('fecha_embarque'),
+    fecha_estimada_salida: g('fecha_estimada_salida'), tipo_carga: $('in_tipo_carga').value, eta_estimada_fpk: S.editing ? S.editing.eta_estimada_fpk : null };
+  const prov = $('in_proveedor_id').value, pais = prov ? paisDe(prov, S.editing) : null;
+  const e = etaDinamica(o, pais);
+  const v = e.fecha ? fdate(e.fecha) : '';
+  if (el.value !== v) el.value = v;
+  el.classList.toggle('eta-auto', !!v && !e.sinRegla);
+  const h = (e.sinRegla ? `<b>Sin regla / falta dato</b>: ${esc(e.motivo)}${e.fecha ? ' Se deja la ETA guardada.' : ''}` : `<b>Calculada</b>: ${esc(e.txt)}`) + (e.retraso ? ` <span class="eta-nota">Retraso en puerto: ${e.retraso} d.</span>` : '');
+  if (hint.innerHTML !== h) hint.innerHTML = h;
 }
 function pagoRowHtml(p) {
   const opt = (arr, v, blank) => (blank ? '<option value="">—</option>' : '') + arr.map(o => `<option value="${esc(o)}"${o === v ? ' selected' : ''}>${esc(o)}</option>`).join('');
@@ -1168,7 +1190,6 @@ function openForm(row) {
     $('formSubtitle').textContent = 'Al escoger el proveedor se asigna el responsable según el reparto (puedes cambiarlo).';
     $('btnSaveLabel').textContent = 'Guardar PO'; $('navFormLabel').textContent = 'Nueva PO';
   }
-  const ea = $('in_eta_estimada_fpk'); if (ea) ea.dataset.auto = '';
   etaSync();
   showTab('form');
 }
@@ -1400,7 +1421,7 @@ async function doSplit(r, nm) {
 const CONS_PREF = 'Consolidada en ';
 const esConsolidada = r => String(r?.consolidada_con || '').trim().toLowerCase().startsWith(CONS_PREF.toLowerCase());
 const paisReg = r => (S.proveedores || []).find(p => p.id === r.proveedor_id)?.pais || r.pais || null;
-const CONS_EXCLUIR = ['numero_po', 'valor_po', 'materiales', 'observaciones', 'consolidada_con', 'estado_eta', 'fecha_embarque', 'pagos'];   // fecha_embarque: un solo embarque (campo propio); pagos: se copian todos
+const CONS_EXCLUIR = ['numero_po', 'valor_po', 'materiales', 'observaciones', 'consolidada_con', 'estado_eta', 'fecha_embarque', 'pagos', 'eta_estimada_fpk'];   // eta_estimada_fpk: siempre calculada   // fecha_embarque: un solo embarque (campo propio); pagos: se copian todos
 
 // Reglas para poder consolidar: mínimo 2 y todas del mismo país (proveedores_impo.pais).
 function consChequeo(rows) {
@@ -1524,9 +1545,6 @@ function consDetallePagos(rows) {
 // Arma lo que se crearía. No escribe nada.
 function consConstruir(st) {
   const fila = {}, pend = [], errs = [], warns = [];
-  // ETA estimada por Firplak: se propone la calculada (regla del paso 2) con el embarque y tipo de carga que van quedando en la consolidada.
-  const etaC = st.an.campos.find(c => c.f.k === 'eta_estimada_fpk');
-  if (etaC) etaC.calc = null;
   st.etaCalc = null;
   const eb = st.emb, embF = String(eb.valor || '').trim() === '' ? null : parseFecha(eb.valor);
   if (embF === undefined || (String(eb.valor || '').trim() !== '' && !embF)) errs.push('Fecha de embarque: escribe la fecha como dd/mm/aaaa.');
@@ -1534,15 +1552,6 @@ function consConstruir(st) {
   const resolv = k => { const c = st.an.campos.find(x => x.f.k === k); if (!c) return null; if (st.elec[k] && st.elec[k].sel === '__calc__') return null; const r = consResolver(c, st.elec[k], st); return r.ok ? r.v : null; };
   const emb = embF || null, tc = resolv('tipo_carga'), provId = resolv('proveedor_id');
   const paisC = provId ? paisDe(provId, st.rows.find(r => r.proveedor_id === provId)) : st.pais;
-  const calc = etaCalculada({ fecha_embarque: emb, tipo_carga: tc }, paisC);
-  if (calc.fecha) st.etaCalc = { ...calc, emb };
-  if (etaC && calc.fecha && etaC.estado !== 'igual') {
-    const i = etaC.dist.findIndex(d => d.v === calc.fecha);
-    etaC.calc = i < 0 ? st.etaCalc : null;
-    const e = st.elec[etaC.f.k];
-    if (!e.tocado && (!e.sel || e.sel === '__calc__')) e.sel = i >= 0 ? String(i) : '__calc__';
-    if (e.sel === '__calc__' && !etaC.calc) e.sel = '';
-  }
 
   st.an.campos.forEach(c => {
     const r = consResolver(c, st.elec[c.f.k], st);
@@ -1551,6 +1560,10 @@ function consConstruir(st) {
     if (r.v !== null && r.v !== undefined) { fila[c.f.k] = r.v; if (CON_FUENTE.includes(c.f.k) && r.fu) fila[c.f.k + '_fuente'] = r.fu; }
   });
   if (embF) { fila.fecha_embarque = embF; const o = eb.por.find(x => x.f === embF); fila.fecha_embarque_fuente = o ? (o.fu || 'manual') : 'manual'; }
+  // ETA Firplak de la consolidada: siempre calculada con las fechas que quedan en la fila (regla dinámica).
+  const eC = etaDinamica(fila, paisC); st.etaCalc = eC;
+  if (!eC.sinRegla) fila.eta_estimada_fpk = eC.fecha;
+  else { const vs = st.rows.map(r => r.eta_estimada_fpk).filter(Boolean).sort(); if (vs.length) { fila.eta_estimada_fpk = vs[vs.length - 1]; warns.push(`ETA Firplak sin regla (${eC.motivo}) Se deja la ETA guardada más tardía de las originales: ${fdate(fila.eta_estimada_fpk)}.`); } }
   if (st.pagosReg.length) fila.pagos = st.pagosReg.map(x => ({ ...x }));
   fila.numero_po = String(st.numero || '').trim();
   const vs = String(st.valor ?? '').trim();
@@ -1817,17 +1830,12 @@ document.addEventListener('DOMContentLoaded', () => {
   $('btnEditPo').addEventListener('click', () => S.current && openForm(S.current));
   $('btnSplitPo').addEventListener('click', openSplit);
   $('btnSaveForm').addEventListener('click', saveForm);
-  // ETA calculada: se recalcula al cambiar embarque, tipo de carga o proveedor; teclear en la ETA la vuelve manual
+  // ETA Firplak: siempre calculada; se recalcula al cambiar cualquier fecha base, el tipo de carga o el proveedor
   const etaEv = e => {
     const t = e.target; if (!t || !t.id) return;
-    if (t.id === 'in_eta_estimada_fpk') { t.dataset.auto = ''; etaSync(true); }
-    else if (['in_fecha_embarque', 'in_tipo_carga', 'in_proveedor_id', 'in_eta_segun_oc'].includes(t.id)) etaSync();
+    if (['in_fecha_embarque', 'in_fecha_estimada_salida', 'in_eta_puerto', 'in_fecha_llegada_puerto', 'in_fecha_llegada_firplak', 'in_tipo_carga', 'in_proveedor_id'].includes(t.id)) setTimeout(etaSync, 0);
   };
   $('poForm').addEventListener('input', etaEv); $('poForm').addEventListener('change', etaEv);
-  $('poForm').addEventListener('click', e => {
-    const b = e.target.closest('[data-eta-use]'); if (!b) return;
-    const el = $('in_eta_estimada_fpk'); el.value = fdate(b.dataset.etaUse); el.dataset.auto = '1'; etaSync();
-  });
   // Fechas dd/mm/aaaa: agrega las barras mientras se escribe
   document.addEventListener('input', e => { const el = e.target; if (!el.matches('[data-fecha]') || e.inputType?.startsWith('delete')) return; const d = el.value.replace(/\D/g, '').slice(0, 8); el.value = d.length > 4 ? `${d.slice(0, 2)}/${d.slice(2, 4)}/${d.slice(4)}` : d.length > 2 ? `${d.slice(0, 2)}/${d.slice(2)}` : d; });
   $('btnCancelForm').addEventListener('click', () => { const back = S.editing ? 'detail' : 'list'; S.editing = null; $('navFormLabel').textContent = 'Nueva PO'; showTab(back); });
