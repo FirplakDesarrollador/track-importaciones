@@ -137,7 +137,7 @@ function renderFichaNueva(r) {
   const pg = $('pagos');
   $('slot_pagos').appendChild(pg);
   repartirPagos(r);
-  if (etaE.retraso) { const al = $('slot_alertas'); if (al.querySelector('p.text-sm') && /Sin alertas/.test(al.textContent)) al.innerHTML = ''; al.insertAdjacentHTML('afterbegin', `<div class="p-2.5 rounded-lg border text-sm bg-rose-50 border-rose-300 text-rose-900 mb-1.5"><b>⚓ ${etaE.retrasoTxt}:</b> ${etaE.retraso} día${etaE.retraso > 1 ? 's' : ''}. La carga llegó a puerto el ${fdate(filaEta(r).fecha_llegada_puerto)}${filaEta(r).fecha_salida_puerto ? ` (salió de puerto el ${fdate(filaEta(r).fecha_salida_puerto)})` : ''} y la ETA calculada era ${fdate(etaE.calculada)}; mientras no llegue a Firplak, la ETA se corre a hoy.</div>`); }
+  if (etaE.retraso) { const al = $('slot_alertas'); if (al.querySelector('p.text-sm') && /Sin alertas/.test(al.textContent)) al.innerHTML = ''; al.insertAdjacentHTML('afterbegin', `<div class="p-2.5 rounded-lg border text-sm bg-rose-50 border-rose-300 text-rose-900 mb-1.5"><b>⚓ ${etaE.retrasoTxt}:</b> ${etaE.retraso} día${etaE.retraso > 1 ? 's' : ''}. La carga llegó a puerto el ${fdate(filaEta(r).fecha_llegada_puerto)} y la ETA calculada era ${fdate(etaE.calculada)}. ${esc(etaE.retrasoExp)} = <b>${fdate(etaE.fecha)}</b>.</div>`); }
   document.querySelectorAll('#dSecciones details.d-sec').forEach(d => d.addEventListener('toggle', () => { D_OPEN[d.dataset.sec] = d.open; }));
 }
 // Reparte el panel de pagos ya dibujado: los avisos van a «Alertas», la tarjeta de factura a «Factura», y la condición y el registro quedan en «Pagos». No cambia ningún contenido.
@@ -371,8 +371,9 @@ function estadoPor(r) {
 //    Sin ninguna de las dos pero con embarque (real o estimado): regla del paso 2 desde el embarque («estimada por embarque»).
 // b) Grupos por salida de origen: base = embarque real, si no fecha estimada de salida.
 // c) Otra combinación o sin fecha base: sin regla; se deja la ETA guardada.
-// d) Retraso: hay llegada a puerto real, no hay llegada a Firplak y hoy ya pasó la ETA → la ETA es hoy y se avisa.
-//    Alerta «Retraso en puerto» si la carga sigue en puerto; «Retraso en llegada a Firplak» si ya salió de puerto (fecha_salida_puerto) y aún no llega.
+// d) Retraso: hay llegada a puerto real, no hay llegada a Firplak y hoy ya pasó la ETA calculada (regla de Catalina, 14/12/2026):
+//    con salida de puerto → ETA = hoy + 1 («Retraso en llegada a Firplak»); sin levante → hoy + 5; con levante y sin salida → el mayor entre levante + 5 y hoy + 1 («Retraso en puerto»).
+//    Retraso N = hoy − ETA calculada originalmente.
 // e) Con llegada a Firplak manda la fecha real.
 const ETA_PUERTO = { china: { LCL: 12, FCL: 10 }, usa: { LCL: 10, Air: 8 }, alemania: { LCL: 10 } };
 const ETA_PUERTO_EMB = { china: { LCL: 50, FCL: 50 }, usa: { LCL: 15, Air: 10 }, alemania: { LCL: 30 } };   // respaldo: regla del paso 2 desde el embarque
@@ -412,9 +413,15 @@ function etaDinamica(o, pais, hoy) {
   res.regla = `${combo} +${res.dias} d${res.porEmbarque ? ' (estimada por embarque)' : ''}`;
   res.txt = `${res.base} ${fdate(res.baseFecha)} + ${res.dias} días (${combo}${res.porEmbarque ? ', estimada por embarque' : ''})`;
   if (o.fecha_llegada_puerto && res.fecha < hoy) {
+    // Vencida y sin llegada a Firplak (regla vigente desde 14/12/2026, Catalina): la ETA pasa a depender del último hito logístico.
     const n = ddiff(hoy, res.fecha);
-    res.calculada = res.fecha; res.fecha = hoy; res.retraso = n; res.retrasoTxt = o.fecha_salida_puerto ? 'Retraso en llegada a Firplak' : 'Retraso en puerto';
-    res.txt += ` = ${fdate(res.calculada)}; ya pasó y ${o.fecha_salida_puerto ? `aún no llega a Firplak (salió de puerto el ${fdate(o.fecha_salida_puerto)})` : 'la carga sigue en puerto'}: la ETA se corre a hoy (retraso ${n} d).`;
+    let eta, caso, exp;
+    if (o.fecha_salida_puerto) { eta = sumarDias(hoy, 1); caso = 'salio'; exp = `Ya salió de puerto el ${fdate(o.fecha_salida_puerto)} y aún no llega: ETA = hoy + 1 día (mañana)`; }
+    else if (!o.fecha_levante) { eta = sumarDias(hoy, 5); caso = 'sin_levante'; exp = 'Sin levante: ETA = hoy + 5 días (levante→salida 4 + salida→Firplak 1)'; }
+    else { const l5 = sumarDias(o.fecha_levante, 5), m1 = sumarDias(hoy, 1); eta = l5 > m1 ? l5 : m1; caso = 'con_levante'; exp = `Con levante el ${fdate(o.fecha_levante)}, sin salida de puerto: ETA = el mayor entre levante + 5 días (${fdate(l5)}) y mañana (${fdate(m1)})`; }
+    res.calculada = res.fecha; res.fecha = eta; res.retraso = n; res.retrasoCaso = caso; res.retrasoExp = exp;
+    res.retrasoTxt = caso === 'salio' ? 'Retraso en llegada a Firplak' : 'Retraso en puerto';
+    res.txt += ` = ${fdate(res.calculada)}; ya pasó (${n} d). ${exp}.`;
   }
   return res;
 }
@@ -423,7 +430,7 @@ function filaEta(r) {
   if (typeof esConsolidada === 'function' && esConsolidada(r) && S.todas) {
     const n = String(r.consolidada_con).trim().slice(CONS_PREF.length).split(' | ')[0].trim().toLowerCase();
     const c = S.todas.find(x => String(x.numero_po || '').trim().toLowerCase() === n);
-    if (c) return { ...r, ...Object.fromEntries(['fecha_llegada_firplak', 'fecha_llegada_puerto', 'fecha_salida_puerto', 'eta_puerto', 'fecha_embarque', 'fecha_estimada_salida', 'tipo_carga'].map(k => [k, c[k]])), _etaDe: c.numero_po };
+    if (c) return { ...r, ...Object.fromEntries(['fecha_llegada_firplak', 'fecha_llegada_puerto', 'fecha_levante', 'fecha_salida_puerto', 'eta_puerto', 'fecha_embarque', 'fecha_estimada_salida', 'tipo_carga'].map(k => [k, c[k]])), _etaDe: c.numero_po };
   }
   return r;
 }
@@ -1143,7 +1150,7 @@ function onProveedorChange() {
 function etaSync() {
   const el = $('in_eta_estimada_fpk'), hint = $('etaCalcHint'); if (!el || !hint) return;
   const g = k => { const x = $('in_' + k); return x ? (parseFecha(x.value) || null) : null; };
-  const o = { fecha_llegada_firplak: g('fecha_llegada_firplak'), fecha_llegada_puerto: g('fecha_llegada_puerto'), fecha_salida_puerto: g('fecha_salida_puerto'), eta_puerto: g('eta_puerto'), fecha_embarque: g('fecha_embarque'),
+  const o = { fecha_llegada_firplak: g('fecha_llegada_firplak'), fecha_llegada_puerto: g('fecha_llegada_puerto'), fecha_salida_puerto: g('fecha_salida_puerto'), fecha_levante: g('fecha_levante'), eta_puerto: g('eta_puerto'), fecha_embarque: g('fecha_embarque'),
     fecha_estimada_salida: g('fecha_estimada_salida'), tipo_carga: $('in_tipo_carga').value, eta_estimada_fpk: S.editing ? S.editing.eta_estimada_fpk : null };
   const prov = $('in_proveedor_id').value, pais = prov ? paisDe(prov, S.editing) : null;
   const e = etaDinamica(o, pais);
@@ -1834,7 +1841,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // ETA Firplak: siempre calculada; se recalcula al cambiar cualquier fecha base, el tipo de carga o el proveedor
   const etaEv = e => {
     const t = e.target; if (!t || !t.id) return;
-    if (['in_fecha_embarque', 'in_fecha_estimada_salida', 'in_eta_puerto', 'in_fecha_llegada_puerto', 'in_fecha_llegada_firplak', 'in_tipo_carga', 'in_proveedor_id'].includes(t.id)) setTimeout(etaSync, 0);
+    if (['in_fecha_embarque', 'in_fecha_estimada_salida', 'in_eta_puerto', 'in_fecha_llegada_puerto', 'in_fecha_levante', 'in_fecha_salida_puerto', 'in_fecha_llegada_firplak', 'in_tipo_carga', 'in_proveedor_id'].includes(t.id)) setTimeout(etaSync, 0);
   };
   $('poForm').addEventListener('input', etaEv); $('poForm').addEventListener('change', etaEv);
   // Fechas dd/mm/aaaa: agrega las barras mientras se escribe
