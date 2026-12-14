@@ -9,11 +9,14 @@
 alter table public.importaciones add column if not exists eta_puerto date;
 alter table public.importaciones add column if not exists eta_puerto_fuente text;
 alter table public.importaciones add column if not exists fecha_estimada_salida date;
+alter table public.importaciones add column if not exists fecha_estimada_salida_fuente text;
 comment on column public.importaciones.eta_puerto is 'ETA al puerto/aeropuerto de Colombia (naviera o Magnum). Base de la ETA Firplak en LCL/FCL China, LCL USA, Aéreo USA y LCL Alemania.';
 comment on column public.importaciones.eta_puerto_fuente is 'De dónde salió eta_puerto: manual, correo:<id>, magnum:<…>.';
+comment on column public.importaciones.fecha_estimada_salida_fuente is 'De dónde salió fecha_estimada_salida: manual, observaciones, Magnum aviso dd/mm…';
 comment on column public.importaciones.fecha_estimada_salida is 'Fecha estimada de salida de origen. Base de la ETA Firplak en Express/Aéreo (si aún no hay embarque real).';
 
--- 2) Historial: eta_puerto y fecha_estimada_salida quedan registradas como las demás fechas
+-- 2) Historial: eta_puerto, fecha_estimada_salida y eta_estimada_fpk quedan registradas como las demás fechas.
+--    La fuente de eta_estimada_fpk es 'calculada' (guardado desde la app) o la que fije recalcular_eta_firplak() con app.eta_fuente ('recalculo diario').
 CREATE OR REPLACE FUNCTION public.fn_importaciones_historial()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -23,11 +26,11 @@ AS $function$
 declare c text; v_old text; v_new text; n jsonb := to_jsonb(NEW); o jsonb;
 begin
   if TG_OP = 'UPDATE' then o := to_jsonb(OLD); else o := '{}'::jsonb; end if;
-  foreach c in array array['fecha_bodega_origen', 'fecha_embarque', 'fecha_llegada_puerto', 'fecha_pago_impuestos', 'fecha_levante', 'fecha_salida_puerto', 'fecha_llegada_firplak', 'fecha_entrega_conteo', 'fecha_liquidacion', 'fecha_traslado', 'anticipo1_fecha_pago', 'anticipo2_fecha_pago', 'factura_radicada_fecha', 'factura_radicada', 'eta_puerto', 'fecha_estimada_salida'] loop
+  foreach c in array array['fecha_bodega_origen', 'fecha_embarque', 'fecha_llegada_puerto', 'fecha_pago_impuestos', 'fecha_levante', 'fecha_salida_puerto', 'fecha_llegada_firplak', 'fecha_entrega_conteo', 'fecha_liquidacion', 'fecha_traslado', 'anticipo1_fecha_pago', 'anticipo2_fecha_pago', 'factura_radicada_fecha', 'factura_radicada', 'eta_puerto', 'fecha_estimada_salida', 'eta_estimada_fpk'] loop
     v_old := o ->> c; v_new := n ->> c;
     if v_new is distinct from v_old and not (TG_OP = 'INSERT' and v_new is null) then
       insert into public.importaciones_historial(importacion_id, campo, valor_anterior, valor_nuevo, fuente)
-      values (NEW.id, c, v_old, v_new, coalesce(n ->> (c || '_fuente'), 'manual'));
+      values (NEW.id, c, v_old, v_new, coalesce(case when c = 'eta_estimada_fpk' then coalesce(nullif(current_setting('app.eta_fuente', true), ''), 'calculada') else n ->> (c || '_fuente') end, 'manual'));
     end if;
   end loop;
   return NEW;
@@ -103,7 +106,8 @@ create or replace view public.v_importaciones_metricas as
     i.pagos,
     i.eta_puerto,
     i.eta_puerto_fuente,
-    i.fecha_estimada_salida
+    i.fecha_estimada_salida,
+    i.fecha_estimada_salida_fuente
    FROM importaciones i
      JOIN proveedores_impo p ON p.id = i.proveedor_id
      LEFT JOIN responsables r ON r.id = i.responsable_id;

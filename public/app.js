@@ -48,7 +48,7 @@ const FIELDS = [
 ];
 const HITOS = FIELDS.filter(f => f.hito);
 // Fechas que guardan su fuente en <campo>_fuente (manual, correo:<id>, aduanimex:<archivo>…) y quedan en importaciones_historial
-const CON_FUENTE = [...HITOS.map(h => h.k), 'factura_radicada_fecha', 'eta_puerto'];
+const CON_FUENTE = [...HITOS.map(h => h.k), 'factura_radicada_fecha', 'eta_puerto', 'fecha_estimada_salida'];
 const fuenteTxt = f => !f ? '' : f === 'manual' ? 'Registro manual' : f.startsWith('correo:') ? 'Correo' : f.startsWith('aduanimex:') ? 'Reporte Aduanimex' : f.startsWith('appcontabilidad:') ? 'App de contabilidad (radicado ' + f.slice(16) + ')' : f === 'regla_liquidacion' ? 'Regla: igual a la liquidación' : f === 'regla_llegada+1habil' ? 'Regla: día hábil siguiente a la llegada' : f;
 
 
@@ -137,7 +137,7 @@ function renderFichaNueva(r) {
   const pg = $('pagos');
   $('slot_pagos').appendChild(pg);
   repartirPagos(r);
-  if (etaE.retraso) { const al = $('slot_alertas'); if (al.querySelector('p.text-sm') && /Sin alertas/.test(al.textContent)) al.innerHTML = ''; al.insertAdjacentHTML('afterbegin', `<div class="p-2.5 rounded-lg border text-sm bg-rose-50 border-rose-300 text-rose-900 mb-1.5"><b>⚓ Retraso en puerto:</b> ${etaE.retraso} día${etaE.retraso > 1 ? 's' : ''}. La carga llegó a puerto el ${fdate(filaEta(r).fecha_llegada_puerto)}${filaEta(r).fecha_salida_puerto ? ` (salió de puerto el ${fdate(filaEta(r).fecha_salida_puerto)})` : ''} y la ETA calculada era ${fdate(etaE.calculada)}; mientras no llegue a Firplak, la ETA se corre a hoy.</div>`); }
+  if (etaE.retraso) { const al = $('slot_alertas'); if (al.querySelector('p.text-sm') && /Sin alertas/.test(al.textContent)) al.innerHTML = ''; al.insertAdjacentHTML('afterbegin', `<div class="p-2.5 rounded-lg border text-sm bg-rose-50 border-rose-300 text-rose-900 mb-1.5"><b>⚓ ${etaE.retrasoTxt}:</b> ${etaE.retraso} día${etaE.retraso > 1 ? 's' : ''}. La carga llegó a puerto el ${fdate(filaEta(r).fecha_llegada_puerto)}${filaEta(r).fecha_salida_puerto ? ` (salió de puerto el ${fdate(filaEta(r).fecha_salida_puerto)})` : ''} y la ETA calculada era ${fdate(etaE.calculada)}; mientras no llegue a Firplak, la ETA se corre a hoy.</div>`); }
   document.querySelectorAll('#dSecciones details.d-sec').forEach(d => d.addEventListener('toggle', () => { D_OPEN[d.dataset.sec] = d.open; }));
 }
 // Reparte el panel de pagos ya dibujado: los avisos van a «Alertas», la tarjeta de factura a «Factura», y la condición y el registro quedan en «Pagos». No cambia ningún contenido.
@@ -371,7 +371,8 @@ function estadoPor(r) {
 //    Sin ninguna de las dos pero con embarque (real o estimado): regla del paso 2 desde el embarque («estimada por embarque»).
 // b) Grupos por salida de origen: base = embarque real, si no fecha estimada de salida.
 // c) Otra combinación o sin fecha base: sin regla; se deja la ETA guardada.
-// d) Retraso en puerto: hay llegada a puerto real, no hay llegada a Firplak y hoy ya pasó la ETA → la ETA es hoy y se avisa.
+// d) Retraso: hay llegada a puerto real, no hay llegada a Firplak y hoy ya pasó la ETA → la ETA es hoy y se avisa.
+//    Alerta «Retraso en puerto» si la carga sigue en puerto; «Retraso en llegada a Firplak» si ya salió de puerto (fecha_salida_puerto) y aún no llega.
 // e) Con llegada a Firplak manda la fecha real.
 const ETA_PUERTO = { china: { LCL: 12, FCL: 10 }, usa: { LCL: 10, Air: 8 }, alemania: { LCL: 10 } };
 const ETA_PUERTO_EMB = { china: { LCL: 50, FCL: 50 }, usa: { LCL: 15, Air: 10 }, alemania: { LCL: 30 } };   // respaldo: regla del paso 2 desde el embarque
@@ -412,7 +413,7 @@ function etaDinamica(o, pais, hoy) {
   res.txt = `${res.base} ${fdate(res.baseFecha)} + ${res.dias} días (${combo}${res.porEmbarque ? ', estimada por embarque' : ''})`;
   if (o.fecha_llegada_puerto && res.fecha < hoy) {
     const n = ddiff(hoy, res.fecha);
-    res.calculada = res.fecha; res.fecha = hoy; res.retraso = n;
+    res.calculada = res.fecha; res.fecha = hoy; res.retraso = n; res.retrasoTxt = o.fecha_salida_puerto ? 'Retraso en llegada a Firplak' : 'Retraso en puerto';
     res.txt += ` = ${fdate(res.calculada)}; ya pasó y ${o.fecha_salida_puerto ? `aún no llega a Firplak (salió de puerto el ${fdate(o.fecha_salida_puerto)})` : 'la carga sigue en puerto'}: la ETA se corre a hoy (retraso ${n} d).`;
   }
   return res;
@@ -1008,7 +1009,7 @@ function etaListaHtml(r) {
   const tag = e.sinRegla ? 'guardada' : (ETA_BASE_CORTA[e.base] || '') + (e.porEmbarque ? ' (emb.)' : '');
   return `<span title="${esc(e.txt)}">${fdate(e.fecha)}</span> <span class="text-xs ${e.sinRegla ? 'text-amber-700' : 'text-slate-500'}">${esc(tag)}</span>`;
 }
-function retrasoChip(r) { const e = r._eta || etaCalcDe(r); return e.retraso ? `<span class="d-chip roja" title="${esc(e.txt)}">⚓ Retraso en puerto: ${e.retraso} d</span>` : ''; }
+function retrasoChip(r) { const e = r._eta || etaCalcDe(r); return e.retraso ? `<span class="d-chip roja" title="${esc(e.txt)}">⚓ ${e.retrasoTxt}: ${e.retraso} d</span>` : ''; }
 function etaDetalleHtml(r) {
   const e = r._eta || etaCalcDe(r);
   const sub = t => `<div class="text-xs text-slate-600 font-normal">${t}</div>`;
@@ -1142,14 +1143,14 @@ function onProveedorChange() {
 function etaSync() {
   const el = $('in_eta_estimada_fpk'), hint = $('etaCalcHint'); if (!el || !hint) return;
   const g = k => { const x = $('in_' + k); return x ? (parseFecha(x.value) || null) : null; };
-  const o = { fecha_llegada_firplak: g('fecha_llegada_firplak'), fecha_llegada_puerto: g('fecha_llegada_puerto'), eta_puerto: g('eta_puerto'), fecha_embarque: g('fecha_embarque'),
+  const o = { fecha_llegada_firplak: g('fecha_llegada_firplak'), fecha_llegada_puerto: g('fecha_llegada_puerto'), fecha_salida_puerto: g('fecha_salida_puerto'), eta_puerto: g('eta_puerto'), fecha_embarque: g('fecha_embarque'),
     fecha_estimada_salida: g('fecha_estimada_salida'), tipo_carga: $('in_tipo_carga').value, eta_estimada_fpk: S.editing ? S.editing.eta_estimada_fpk : null };
   const prov = $('in_proveedor_id').value, pais = prov ? paisDe(prov, S.editing) : null;
   const e = etaDinamica(o, pais);
   const v = e.fecha ? fdate(e.fecha) : '';
   if (el.value !== v) el.value = v;
   el.classList.toggle('eta-auto', !!v && !e.sinRegla);
-  const h = (e.sinRegla ? `<b>Sin regla / falta dato</b>: ${esc(e.motivo)}${e.fecha ? ' Se deja la ETA guardada.' : ''}` : `<b>Calculada</b>: ${esc(e.txt)}`) + (e.retraso ? ` <span class="eta-nota">Retraso en puerto: ${e.retraso} d.</span>` : '');
+  const h = (e.sinRegla ? `<b>Sin regla / falta dato</b>: ${esc(e.motivo)}${e.fecha ? ' Se deja la ETA guardada.' : ''}` : `<b>Calculada</b>: ${esc(e.txt)}`) + (e.retraso ? ` <span class="eta-nota">${e.retrasoTxt}: ${e.retraso} d.</span>` : '');
   if (hint.innerHTML !== h) hint.innerHTML = h;
 }
 function pagoRowHtml(p) {
