@@ -103,6 +103,8 @@ tr.cons-sel{background:#eef2ff}tr.cons-oculta{opacity:.6}
 
 /* ---- pagos (paso 4) ---- */
 .pago-row{display:grid;grid-template-columns:120px 170px 110px 80px 1fr 32px;gap:6px;margin-bottom:6px;align-items:center;position:relative}
+.pagos-con-po .pago-row{grid-template-columns:165px 120px 170px 110px 80px 1fr 32px}
+.pago-po-hint{font-size:12px;color:#475569;margin-top:4px}
 .pago-head{font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.04em;margin-bottom:2px}
 .pago-po{position:absolute;right:40px;top:-9px;font-size:10px;font-weight:700;background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;border-radius:6px;padding:0 5px}
 .cons-emb{background:#f8fafc;border:1px solid #e2e8f0;border-radius:.6rem;padding:.6rem .8rem}

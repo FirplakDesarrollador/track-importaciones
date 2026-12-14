@@ -1115,7 +1115,7 @@ function inputHtml(f) {
     case 'number': ctl = `<input type="number" min="0" step="${f.step}" ${base}>`; break;
     case 'textarea': ctl = `<textarea rows="3" ${base}></textarea>`; break;
     case 'materiales': ctl = `${ocLoaderHtml()}<div id="${id}" class="mat-editor"><div class="mat-row mat-head"><span>Código SAP</span><span>Descripción</span><span>Cantidad</span><span>Unidad</span><span></span></div><div class="mat-rows"></div><button type="button" class="mat-add" id="btnMatAdd">+ Agregar línea</button></div>`; break;
-    case 'pagos': ctl = `<div id="${id}" class="pagos-editor"><div class="pago-row pago-head"><span>Fecha de pago</span><span>Concepto</span><span>Valor o %</span><span>Unidad</span><span>Nota (opcional)</span><span></span></div><div class="pago-rows"></div><button type="button" class="mat-add" id="btnPagoAdd">+ Agregar pago</button></div>`; break;
+    case 'pagos': { const conPo = pagosPosForm().length > 0; ctl = `<div id="${id}" class="pagos-editor${conPo ? ' pagos-con-po' : ''}"><div class="pago-row pago-head">${conPo ? '<span>PO</span>' : ''}<span>Fecha de pago</span><span>Concepto</span><span>Valor o %</span><span>Unidad</span><span>Nota (opcional)</span><span></span></div><div class="pago-rows"></div><button type="button" class="mat-add" id="btnPagoAdd">+ Agregar pago</button>${conPo ? '<div class="pago-po-hint">PO consolidada: escoge en cada pago la PO original a la que corresponde. Sin PO, el pago no cuenta para quitar la alerta de esa PO.</div>' : ''}</div>`; break; }
     case 'computed': ctl = `<div class="inp bg-slate-100 text-slate-500" id="${id}">Se calcula solo: llegada a Firplak − envío OC</div>`; break;
     default: ctl = `<input type="text" ${base} ${f.ph ? `placeholder="${esc(f.ph)}"` : ''} ${f.list ? `list="dl_${f.k}"` : ''}>${f.list ? `<datalist id="dl_${f.k}">${f.list.map(o => `<option value="${esc(o)}">`).join('')}</datalist>` : ''}`;
   }
@@ -1160,22 +1160,28 @@ function etaSync() {
   const h = (e.sinRegla ? `<b>Sin regla / falta dato</b>: ${esc(e.motivo)}${e.fecha ? ' Se deja la ETA guardada.' : ''}` : `<b>Calculada</b>: ${esc(e.txt)}`) + (e.retraso ? ` <span class="eta-nota">${e.retrasoTxt}: ${e.retraso} d.</span>` : '');
   if (hint.innerHTML !== h) hint.innerHTML = h;
 }
+// Pagos de una PO consolidada: POs originales que se pueden escoger en cada línea (vacío si la PO que se edita no es consolidada).
+function pagosPosForm() { return S.editing ? originalesDe(S.editing).map(o => String(o.numero_po).trim()) : []; }
 function pagoRowHtml(p) {
+  const pos = pagosPosForm(), cur = String(p.po || '').trim();
+  // Si el pago trae una PO que no es de las originales, se muestra igual para que se pueda corregir.
+  const lista = cur && !pos.includes(cur) ? [...pos, cur] : pos;
+  const poSel = pos.length ? `<select class="inp" data-p="po" aria-label="PO del pago"><option value="">— Escoge la PO —</option>${lista.map(o => `<option value="${esc(o)}"${o === cur ? ' selected' : ''}>${esc(o)}${pos.includes(o) ? '' : ' (no es de esta consolidada)'}</option>`).join('')}</select>` : '';
   const opt = (arr, v, blank) => (blank ? '<option value="">—</option>' : '') + arr.map(o => `<option value="${esc(o)}"${o === v ? ' selected' : ''}>${esc(o)}</option>`).join('');
-  return `<div class="pago-row" data-po="${esc(p.po || '')}" data-fuente="${esc(p.fuente || '')}">
+  return `<div class="pago-row" data-po="${esc(p.po || '')}" data-fuente="${esc(p.fuente || '')}">${poSel}
     <input type="text" inputmode="numeric" placeholder="dd/mm/aaaa" maxlength="10" autocomplete="off" data-fecha class="inp" data-p="fecha" aria-label="Fecha de pago" value="${p.fecha ? fdate(p.fecha) : ''}">
     <select class="inp" data-p="concepto" aria-label="Concepto">${opt(CONCEPTOS_PAGO, p.concepto, true)}</select>
     <input type="number" min="0" step="any" class="inp" data-p="valor" aria-label="Valor o porcentaje" value="${p.valor === null || p.valor === undefined ? '' : esc(p.valor)}">
     <select class="inp" data-p="unidad" aria-label="Unidad">${opt(UNIDADES_PAGO, p.unidad || (p.valor != null ? 'USD' : ''), true)}</select>
     <input type="text" class="inp" data-p="nota" aria-label="Nota" placeholder="${p.po ? 'PO ' + esc(p.po) : 'Opcional'}" value="${esc(p.nota || '')}">
-    <button type="button" class="mat-del pago-del" aria-label="Quitar este pago" title="Quitar este pago">✕</button>${p.po ? `<span class="pago-po">PO ${esc(p.po)}</span>` : ''}
+    <button type="button" class="mat-del pago-del" aria-label="Quitar este pago" title="Quitar este pago">✕</button>${!pos.length && p.po ? `<span class="pago-po">PO ${esc(p.po)}</span>` : ''}
   </div>`;
 }
 function pagosSetEditor(list) { const box = $('in_pagos'); if (box) box.querySelector('.pago-rows').innerHTML = (list || []).map(pagoRowHtml).join(''); }
 function pagosReadEditor() {
   return [...document.querySelectorAll('#in_pagos .pago-row[data-po]')].map(el => {
     const g = k => el.querySelector(`[data-p="${k}"]`).value.trim();
-    const f = g('fecha'), v = g('valor'), po = el.dataset.po, fu = el.dataset.fuente;
+    const f = g('fecha'), v = g('valor'), selPo = el.querySelector('[data-p="po"]'), po = selPo ? selPo.value.trim() : el.dataset.po, fu = el.dataset.fuente;
     const o = { fecha: f === '' ? null : (parseFecha(f) ?? 'invalida:' + f), concepto: g('concepto') || null, valor: v === '' ? null : Number(v), unidad: v === '' ? null : (g('unidad') || 'USD'), nota: g('nota') || null };
     if (po) o.po = po; if (fu) o.fuente = fu;
     return o;
@@ -1234,6 +1240,12 @@ function validate(o) {
     if (!CONCEPTOS_PAGO.includes(pg.concepto)) bad('pagos', `${n}: escoge el concepto.`);
     if (pg.valor != null && (isNaN(pg.valor) || pg.valor < 0)) bad('pagos', `${n}: el valor no es válido.`);
     else if (pg.valor != null && pg.unidad === '%' && pg.valor > 100) bad('pagos', `${n}: el porcentaje no puede pasar de 100.`);
+  });
+  const posCons = pagosPosForm();
+  if (posCons.length) (o.pagos || []).forEach((pg, i) => {
+    const po = String(pg.po || '').trim();
+    if (!po) bad('pagos', `Pago ${i + 1}: escoge la PO original a la que corresponde este pago (${posCons.join(', ')}).`);
+    else if (!posCons.includes(po)) bad('pagos', `Pago ${i + 1}: la PO ${po} no es una de las POs originales de esta consolidada (${posCons.join(', ')}).`);
   });
   ['valor_po', 'peso_kg', 'volumen_m3'].forEach(k => { if (o[k] !== null && (isNaN(o[k]) || o[k] < 0)) bad(k, `${FIELDS.find(f => f.k === k).label}: número no válido.`); });
   if (o.fecha_llegada_firplak && o.fecha_envio_oc && o.fecha_llegada_firplak < o.fecha_envio_oc)
