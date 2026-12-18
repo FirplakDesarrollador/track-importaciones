@@ -149,3 +149,7 @@ tr.cons-sel{background:#eef2ff}tr.cons-oculta{opacity:.6}
 /* ETA dinámica: campo calculado de solo lectura */
 .inp.eta-ro { background: #f1f5f9; color: #0f172a; font-weight: 600; cursor: default; }
 .inp.eta-ro:focus { outline: none; box-shadow: none; }
+
+/* Factura radicada por PO original (PO consolidada) */
+.fact-orig-tbl select.inp,.fact-orig-tbl input.inp{min-width:110px;padding-top:4px;padding-bottom:4px}
+.fact-orig .err{border-color:#e11d48}

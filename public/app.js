@@ -122,7 +122,7 @@ function renderFichaNueva(r) {
     seccionHtml('alertas', 'Alertas', `<div id="slot_alertas"></div>`, D_OPEN.alertas ?? hayAlertas, badgeAl),
     seccionHtml('materiales', 'Materiales', mats.length ? matTable(r) : '<p class="text-sm text-slate-600">Sin materiales registrados.</p>', D_OPEN.materiales ?? false, mats.length ? `<span class="d-count">${mats.length} línea${mats.length > 1 ? 's' : ''}</span>` : ''),
     seccionHtml('pagos', 'Pagos y alertas de pago', pagoHtml, D_OPEN.pagos ?? false, `<span class="d-count">${pagosReg(r).length} pago${pagosReg(r).length !== 1 ? 's' : ''}</span>`),
-    seccionHtml('factura', 'Factura', grupoCampos(['factura_radicada', 'factura_radicada_fecha'], r) + `<div id="slot_factura"></div>`, D_OPEN.factura ?? false),
+    seccionHtml('factura', 'Factura', (originalesDe(r).length ? facturaOrigEditorHtml(originalesDe(r), 'ficha') : grupoCampos(['factura_radicada', 'factura_radicada_fecha'], r)) + `<div id="slot_factura"></div>`, D_OPEN.factura ?? false),
     seccionHtml('logistica', 'Logística / aduana', `<div class="flex items-start justify-between mb-3 gap-3"><div><div class="text-sm font-bold text-slate-900">Línea de tiempo de la importación (10 hitos)</div><div class="text-xs text-slate-500">Desde bodega en origen hasta traslado. Entre hitos se muestran los días transcurridos.</div></div><div id="slot_lead" class="text-right"></div></div><div id="slot_stepper"></div><div id="slot_stepperWarn"></div>
         <div class="mt-4">${grupoCampos(['fecha_envio_oc', 'fecha_bodega_origen', 'fecha_estimada_salida', 'fecha_embarque', 'eta_puerto', 'fecha_llegada_puerto', 'fecha_pago_impuestos', 'fecha_levante', 'fecha_salida_puerto', 'fecha_llegada_firplak', 'fecha_entrega_conteo', 'fecha_liquidacion', 'fecha_traslado', 'embarcador', 'cant_bultos', 'eta_segun_oc', 'eta_estimada_fpk', 'leadtime_real_dias', 'consolidada_con', 'prioridad', 'estado_eta', 'proveedor_id', 'numero_po'], r)}</div>`, D_OPEN.logistica ?? false),
     seccionHtml('peso', 'Peso / volumen', grupoCampos(['peso_kg', 'volumen_m3'], r), D_OPEN.peso ?? false),
@@ -197,6 +197,36 @@ function pagoAlertas(r) {
   if (orig.length) return pagoAlertasConsolidada(r, orig);
   return pagoAlertasBase(r, pagosReg(r), estadoPor(r));
 }
+// Proveedores de una PO consolidada (multi-proveedor): agrupa las POs originales por proveedor.
+// Varios proveedores: «CUSTOM MOLDED PRODUCTS (1950, 1953) + RISING DRAGON INTERNATIONAL INC (1957)». Un solo proveedor: solo su nombre.
+const ordenPo = (a, b) => String(a).localeCompare(String(b), 'es', { numeric: true });
+function gruposProveedor(orig) {
+  const m = new Map();
+  [...orig].sort((a, b) => ordenPo(a.numero_po, b.numero_po)).forEach(o => {
+    const k = o.proveedor_id || String(o.proveedor || '').trim().toUpperCase();
+    if (!m.has(k)) m.set(k, { id: o.proveedor_id || null, nombre: String(o.proveedor || '—').trim(), pos: [] });
+    m.get(k).pos.push(String(o.numero_po).trim());
+  });
+  return [...m.values()];
+}
+function textoProveedores(grupos) {
+  if (!grupos.length) return '';
+  if (grupos.length === 1) return grupos[0].nombre;
+  return grupos.map(g => `${g.nombre} (${g.pos.join(', ')})`).join(' + ');
+}
+// Texto de proveedores de una fila: el agrupado si es consolidada con originales vinculadas y más de un proveedor; si no, su proveedor.
+function proveedorTxt(r) {
+  const orig = originalesDe(r);
+  if (!orig.length) return r.proveedor || '';
+  const g = gruposProveedor(orig);
+  return g.length > 1 ? textoProveedores(g) : (r.proveedor || g[0]?.nombre || '');
+}
+// Ids de proveedor de una fila, incluidos los de sus POs originales si es consolidada (para el filtro de proveedor).
+function proveedorIdsDe(r) {
+  const ids = new Set([r.proveedor_id].filter(Boolean));
+  originalesDe(r).forEach(o => { if (o.proveedor_id) ids.add(o.proveedor_id); });
+  return ids;
+}
 // Originales de una PO consolidada: las que quedaron marcadas «Consolidada en <número de esta PO>» (no se borran, solo se ocultan).
 function originalesDe(r) {
   const n = String(r?.numero_po || '').trim().toLowerCase(); if (!n || typeof S === 'undefined' || !S.todas) return [];
@@ -264,6 +294,8 @@ function facturaDe(r) {
 // Alerta de factura: la PO ya está embarcada (fecha de embarque o en tránsito o después), no está Terminada/Cancelada y «Factura radicada» dice No.
 // Vacío/null: no se alerta (no hay ninguno hoy; la columna es verdadero/falso). No + fecha de radicación puesta por contabilidad: no se alerta y se muestra como «revisar la casilla».
 function facturaAlerta(r) {
+  const orig = originalesDe(r);
+  if (orig.length) return facturaAlertaConsolidada(r, orig);
   const est = estadoPor(r);
   if (CERRADOS.includes(est)) return null;
   const emb = !!r.fecha_embarque || est !== 'En producción';
@@ -272,14 +304,41 @@ function facturaAlerta(r) {
   if (r.factura_radicada_fecha) return { nivel: 'revisar', txt: `«Factura radicada» dice No, pero contabilidad registró la fecha ${fdate(r.factura_radicada_fecha)}: revisa la casilla.` };
   return { nivel: 'alerta', txt: 'Factura aún no radicada' };
 }
+// Consolidada: la factura radicada se evalúa por cada PO original (cada una conserva su casilla y su fecha).
+// Embarcada = según la consolidada (viaja junta); Terminada/Cancelada: sin alerta.
+function facturaAlertaConsolidada(r, orig) {
+  const est = estadoPor(r);
+  if (CERRADOS.includes(est)) return null;
+  const emb = !!r.fecha_embarque || est !== 'En producción';
+  if (!emb) return null;
+  const faltan = [], revisar = [];
+  orig.forEach(o => {
+    if (o.factura_radicada !== false) return;
+    (o.factura_radicada_fecha ? revisar : faltan).push(String(o.numero_po).trim());
+  });
+  if (faltan.length) {
+    const lista = faltan.map(p => 'PO ' + p).join(', ');
+    return { nivel: 'alerta', txt: `Factura aún no radicada: ${lista}${revisar.length ? `. Revisar la casilla de ${revisar.map(p => 'PO ' + p).join(', ')}` : ''}.`, faltan, revisar };
+  }
+  if (revisar.length) return { nivel: 'revisar', txt: `${revisar.map(p => 'PO ' + p).join(', ')}: «Factura radicada» dice No, pero contabilidad registró la fecha de radicación: revisa la casilla.`, faltan, revisar };
+  return null;
+}
+const facturaRadicadaDe = o => !!(o.factura_radicada || o.factura_radicada_fecha);
+// Estado de la factura de una consolidada según sus originales (para la marca «F» de la lista).
+function facturaDeConsolidada(r, orig) {
+  const n = orig.filter(facturaRadicadaDe).length;
+  return { fecha: null, fuente: null, estado: n === orig.length ? 'hecho' : n ? 'revisar' : (r.fecha_llegada_firplak ? 'revisar' : 'pendiente'),
+    nota: `${n} de ${orig.length} POs originales con factura radicada` };
+}
 const FACT_CHIP = 'fact-chip';
 const PAGO_TXT = { hecho: 'Hecho', pendiente: 'Pendiente', revisar: 'Revisar', na: 'No aplica' };
 const PAGO_CLS = { hecho: 'bg-emerald-50 text-emerald-800 border-emerald-200', pendiente: 'bg-slate-50 text-slate-700 border-slate-200',
   revisar: 'bg-amber-50 text-amber-800 border-amber-200', na: 'bg-white text-slate-600 border-slate-200' };
 function pagosMini(r) {
-  const f = facturaDe(r), fa = r._factura !== undefined ? r._factura : facturaAlerta(r);
+  const origF = originalesDe(r);
+  const f = origF.length ? facturaDeConsolidada(r, origF) : facturaDe(r), fa = r._factura !== undefined ? r._factura : facturaAlerta(r);
   const chipF = fa ? `<span class="px-1.5 py-0.5 rounded border text-xs font-semibold ${fa.nivel === 'alerta' ? FACT_CHIP : 'fact-revisar'}" title="${esc(fa.txt)}">${fa.nivel === 'alerta' ? '▤ Factura aún no radicada' : '▤ Revisar casilla de factura'}</span>` : '';
-  return `<div class="mt-1 flex flex-wrap gap-1">${pagoChip(r)}${chipF}<span class="px-1.5 py-0.5 rounded border text-xs font-semibold ${PAGO_CLS[f.estado]}" title="Factura radicada: ${PAGO_TXT[f.estado]}${f.fecha ? ' · ' + fdate(f.fecha) : ''}">F ${f.estado === 'hecho' ? '✓' : f.estado === 'revisar' ? '!' : '·'}</span></div>`;
+  return `<div class="mt-1 flex flex-wrap gap-1">${pagoChip(r)}${chipF}<span class="px-1.5 py-0.5 rounded border text-xs font-semibold ${PAGO_CLS[f.estado]}" title="Factura radicada: ${PAGO_TXT[f.estado]}${f.fecha ? ' · ' + fdate(f.fecha) : ''}${origF.length ? ' · ' + esc(f.nota) : ''}">F ${f.estado === 'hecho' ? '✓' : f.estado === 'revisar' ? '!' : '·'}</span></div>`;
 }
 function pagosTablaHtml(lista) {
   if (!lista.length) return '<p class="text-sm text-slate-600">Sin pagos registrados.</p>';
@@ -292,7 +351,7 @@ const AL_ICO = { roja: '⚠ Alerta', aviso: '• Aviso', info: 'Info' };
 const alItemsHtml = items => `<div class="space-y-1.5">${items.map(x => `<div class="p-2.5 rounded-lg border text-sm ${AL_CLS[x.nivel]}"><b>${AL_ICO[x.nivel]}:</b> ${esc(x.txt)}</div>`).join('')}</div>`;
 function condTxt(cond) { const c = parseCondicion(cond); return `${esc(cond || '—')}${c ? ` — ${esc(c.desc)}` : ''}`; }
 function renderPagos(r) {
-  const a = r._pago || pagoAlertas(r), f = facturaDe(r), fa = r._factura !== undefined ? r._factura : facturaAlerta(r);
+  const a = r._pago || pagoAlertas(r), origF = originalesDe(r), f = origF.length ? facturaDeConsolidada(r, origF) : facturaDe(r), fa = r._factura !== undefined ? r._factura : facturaAlerta(r);
   let cab;
   if (a.consolidada) {
     cab = `<div class="text-sm text-slate-700 mb-2"><b>PO consolidada:</b> las alertas de pago se calculan por cada PO original, con la condición de pago de cada una y los pagos del registro que llevan su número.</div>
@@ -308,8 +367,10 @@ function renderPagos(r) {
     ${a.cond && a.cond.bl && a.venc ? `<div class="text-xs text-slate-600 mb-2">Vencimiento del saldo: <b>${fdate(a.venc)}</b> (fecha de embarque ${fdate(r.fecha_embarque)} + ${BL_DIAS} d; el tracker toma el embarque como fecha del BL).</div>` : ''}`;
   }
   const faHtml = fa ? `<div class="mt-2 p-2.5 rounded-lg border text-sm ${fa.nivel === 'alerta' ? 'fact-alerta' : 'bg-slate-50 border-slate-200 text-slate-700'}"><b>${fa.nivel === 'alerta' ? '▤ Alerta:' : '▤ Revisar:'}</b> ${esc(fa.txt)}</div>` : '';
-  $('pagos').innerHTML = cab + pagosTablaHtml(pagosReg(r)) +
-    `<div class="mt-3 p-3 rounded-xl border ${PAGO_CLS[f.estado]} text-sm"><b>Factura radicada:</b> ${PAGO_TXT[f.estado]}${f.fecha ? ' · ' + fdate(f.fecha) : ''}${f.nota ? `<div class="text-xs text-slate-600">${esc(f.nota)}</div>` : ''}${f.estado === 'revisar' ? '<div class="text-xs text-amber-800">La mercancía ya llegó y la factura no figura radicada.</div>' : ''}${f.fuente ? `<div class="text-xs text-slate-600">Fuente: ${esc(fuenteTxt(f.fuente))}</div>` : ''}</div>` + faHtml;
+  const tarjetaFact = origF.length
+    ? `<div class="mt-3 p-3 rounded-xl border ${PAGO_CLS[f.estado]} text-sm"><b>Factura radicada:</b> ${esc(f.nota)}<div class="fact-orig-lista mt-1">${origF.map(o => `<div class="text-xs">PO ${esc(o.numero_po)} · ${esc(o.proveedor || '')}: <b>${facturaRadicadaDe(o) ? 'Sí' : 'No'}</b>${o.factura_radicada_fecha ? ' · ' + fdate(o.factura_radicada_fecha) : ''}${o.factura_radicada_fecha && !o.factura_radicada ? ' <span class="text-slate-600">(según contabilidad; la casilla sigue en No)</span>' : ''}</div>`).join('')}</div></div>`
+    : `<div class="mt-3 p-3 rounded-xl border ${PAGO_CLS[f.estado]} text-sm"><b>Factura radicada:</b> ${PAGO_TXT[f.estado]}${f.fecha ? ' · ' + fdate(f.fecha) : ''}${f.nota ? `<div class="text-xs text-slate-600">${esc(f.nota)}</div>` : ''}${f.estado === 'revisar' ? '<div class="text-xs text-amber-800">La mercancía ya llegó y la factura no figura radicada.</div>' : ''}${f.fuente ? `<div class="text-xs text-slate-600">Fuente: ${esc(fuenteTxt(f.fuente))}</div>` : ''}</div>`;
+  $('pagos').innerHTML = cab + pagosTablaHtml(pagosReg(r)) + tarjetaFact + faHtml;
 }
 const LEGACY_LABELS = { anticipo1_fecha_pago: 'Anticipo 1 · fecha de pago (campo anterior)', anticipo2_momento: 'Anticipo 2 · momento (campo anterior)', anticipo2_fecha_pago: 'Anticipo 2 · fecha de pago (campo anterior)' };
 const CAMPO_NOMBRE = k => (FIELDS.find(f => f.k === k) || { label: LEGACY_LABELS[k] || k }).label;
@@ -983,9 +1044,9 @@ function renderList() {
   const fr = $('fResponsable').value, fp = $('fProveedor').value, fpr = $('fPrioridad').value, fe = $('fEstado').value;
   const todas = $('fTodas').checked || CERRADOS.includes(fe), soloV = $('fSoloVencidas').checked, soloA = $('fSoloAtrasadas').checked;
   const rows = ($('fOcultas') && $('fOcultas').checked ? S.todas : S.rows).filter(r =>
-    (todas || !CERRADOS.includes(r._estado)) && (!fr || r.responsable_id === fr) && (!fp || r.proveedor_id === fp) &&
+    (todas || !CERRADOS.includes(r._estado)) && (!fr || r.responsable_id === fr) && (!fp || proveedorIdsDe(r).has(fp)) &&
     (!fpr || r.prioridad === fpr) && (!fe || r._estado === fe) && (!soloV || r._venc) && (!soloA || r._est.nivel === 'atrasada') &&
-    (!q || [r.numero_po, r.proveedor, r.embarcador, r.observaciones, r.consolidada_con, matText(r)].some(x => (x || '').toLowerCase().includes(q))));
+    (!q || [r.numero_po, r.proveedor, proveedorTxt(r), ...originalesDe(r).flatMap(o => [o.proveedor, o.numero_po]), r.embarcador, r.observaciones, r.consolidada_con, matText(r)].some(x => (x || '').toLowerCase().includes(q))));
   sortRows(rows, $('fOrden').value);
   $('listCount').textContent = `${rows.length} PO mostradas`;
   setTimeout(consBarUpdate, 0);
@@ -993,7 +1054,7 @@ function renderList() {
     <tr class="row-link hover:bg-slate-50 cursor-pointer ${r._venc ? 'row-vencida' : ''} ${S.sel.has(r.id) ? 'cons-sel' : ''} ${r._cons ? 'cons-oculta' : ''}" data-id="${esc(r.id)}" tabindex="0" aria-label="Abrir PO ${esc(r.numero_po)}">
       <td class="px-2 py-2.5 cons-cell">${CERRADOS.includes(r._estado) || r._cons ? '' : `<input type="checkbox" data-sel="${esc(r.id)}" class="rounded" ${S.sel.has(r.id) ? 'checked' : ''} aria-label="Seleccionar la PO ${esc(r.numero_po)} para consolidar">`}</td>
       <td class="px-3 py-2.5 font-bold text-slate-900 min-w-[110px] max-w-[160px] break-words">${r._venc ? '<span class="text-rose-600 text-xs" title="Vencida">⚠</span> ' : ''}${esc(r.numero_po)}<div class="mt-1 font-normal">${badgePrio(r.prioridad)}</div>${r._cons ? `<div class="text-xs font-semibold text-indigo-700">${esc(r.consolidada_con)}</div>` : ''}</td>
-      <td class="px-3 py-2.5 min-w-[180px] max-w-[260px]"><div class="font-medium text-slate-800 text-xs sm:text-sm">${esc(r.proveedor)}</div><div class="text-xs text-slate-500">${esc(r.pais || '')}</div>${matSummary(r)}</td>
+      <td class="px-3 py-2.5 min-w-[180px] max-w-[260px]"><div class="font-medium text-slate-800 text-xs sm:text-sm">${esc(proveedorTxt(r))}</div><div class="text-xs text-slate-500">${esc(r.pais || '')}</div>${matSummary(r)}</td>
       <td class="px-3 py-2.5 text-slate-700">${esc(r.responsable || '—')}</td>
       <td class="px-3 py-2.5 whitespace-nowrap">${badgeEstado(r._estado)}${CERRADOS.includes(r._estado) ? '' : (retrasoChip(r) ? '<div class="mt-1">' + retrasoChip(r) + '</div>' : '') + pagosMini(r)}</td>
       <td class="px-3 py-2.5 text-xs">${hitoActualHtml(r)}</td>
@@ -1026,7 +1087,7 @@ function etaDetalleHtml(r) {
 function fieldDisplay(f, r) {
   const v = r[f.k];
   switch (f.t) {
-    case 'proveedor': return esc(r.proveedor);
+    case 'proveedor': return esc(proveedorTxt(r));
     case 'responsable': return esc(r.responsable || '—');
     case 'date': return f.k === 'eta_estimada_fpk' ? etaDetalleHtml(r) : fdate(v);
     case 'number': return f.k === 'valor_po' ? fusd(v) : fnum(v, 3);
@@ -1042,7 +1103,7 @@ function renderDetail() {
   const r = S.current;
   $('detailEmpty').classList.toggle('hidden', !!r); $('detailContent').classList.toggle('hidden', !r);
   if (!r) return;
-  $('dPo').textContent = r.numero_po; $('dProveedor').textContent = r.proveedor; $('dPais').textContent = r.pais || '—';
+  $('dPo').textContent = r.numero_po; $('dProveedor').textContent = proveedorTxt(r); $('dPais').textContent = r.pais || '—';
   $('dEstado').innerHTML = badgeEstado(r._estado) + (r.estado_eta && r.estado_eta !== r._estado ? ` <span class="text-xs text-slate-600" title="El estado se calcula con las fechas; el valor manual queda como respaldo">(manual: ${esc(r.estado_eta)})</span>` : '');
   $('dPrioridad').innerHTML = badgePrio(r.prioridad);
   $('dVencida').innerHTML = (r._venc ? badgeVencida() : '') + ' ' + badgeEstanc(r._est);
@@ -1099,6 +1160,53 @@ function renderStepper(r) {
   const w = orderWarnings(r);
   $('stepperWarn').classList.toggle('hidden', !w.length);
   $('stepperWarn').innerHTML = w.length ? '<strong>Fechas fuera de orden:</strong> ' + w.map(esc).join(' ') : '';
+}
+
+// Factura radicada por PO original (PO consolidada): una línea por original con su casilla Sí/No y su fecha; se guarda en cada fila original.
+function facturaOrigEditorHtml(orig, donde) {
+  return `<div class="fact-orig" data-fact-donde="${donde}">
+    <div class="text-xs text-slate-600 mb-1.5">PO consolidada: cada PO original conserva su propia casilla y fecha de factura radicada. Los cambios se guardan en cada PO original.</div>
+    <table class="mat-tbl fact-orig-tbl"><thead><tr><th>PO original</th><th>Proveedor</th><th>Factura radicada</th><th>Fecha de radicación</th></tr></thead><tbody>${orig.map(o => `<tr data-fact-orig="${esc(o.id)}">
+      <td class="mono">${esc(o.numero_po)}</td><td class="text-xs">${esc(o.proveedor || '—')}</td>
+      <td><select class="inp" data-fo="rad" aria-label="Factura radicada de la PO ${esc(o.numero_po)}"><option value="false"${o.factura_radicada ? '' : ' selected'}>No</option><option value="true"${o.factura_radicada ? ' selected' : ''}>Sí</option></select></td>
+      <td><input type="text" inputmode="numeric" placeholder="dd/mm/aaaa" maxlength="10" autocomplete="off" data-fecha class="inp" data-fo="fecha" aria-label="Fecha de factura radicada de la PO ${esc(o.numero_po)}" value="${o.factura_radicada_fecha ? fdate(o.factura_radicada_fecha) : ''}">${o.factura_radicada_fecha_fuente ? `<div class="text-xs text-slate-500 mt-0.5">${esc(fuenteTxt(o.factura_radicada_fecha_fuente))}</div>` : ''}</td>
+    </tr>`).join('')}</tbody></table>
+    ${donde === 'ficha' ? `<div class="flex items-center gap-3 mt-2 flex-wrap"><button type="button" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold" data-fact-guardar>Guardar facturas de las POs originales</button><span class="text-xs text-slate-600" data-fact-msg role="status"></span></div>` : ''}
+  </div>`;
+}
+// Lee el editor y arma los cambios por PO original (solo lo que cambió). No escribe nada.
+function facturaOrigLeer(box) {
+  const cambios = [], errs = [];
+  if (!box) return { cambios, errs };
+  [...box.querySelectorAll('tr[data-fact-orig]')].forEach(tr => {
+    const o = S.todas.find(x => x.id === tr.dataset.factOrig); if (!o) return;
+    const rad = tr.querySelector('[data-fo="rad"]').value === 'true', ft = tr.querySelector('[data-fo="fecha"]').value.trim();
+    const body = {};
+    if (rad !== (o.factura_radicada === true)) body.factura_radicada = rad;
+    let fecha = null;
+    if (ft) { fecha = parseFecha(ft); if (!fecha) { errs.push(`PO ${o.numero_po}: escribe la fecha de factura radicada como dd/mm/aaaa.`); tr.querySelector('[data-fo="fecha"]').classList.add('err'); return; } }
+    tr.querySelector('[data-fo="fecha"]').classList.remove('err');
+    if ((fecha || null) !== (o.factura_radicada_fecha || null)) { body.factura_radicada_fecha = fecha; body.factura_radicada_fecha_fuente = fecha ? 'manual' : null; }
+    if (Object.keys(body).length) { body.updated_at = new Date().toISOString(); cambios.push({ id: o.id, numero_po: o.numero_po, body }); }
+  });
+  return { cambios, errs };
+}
+async function facturaOrigGuardarFicha(btn) {
+  const box = btn.closest('.fact-orig'), msg = box.querySelector('[data-fact-msg]');
+  if (S.testMode) { toast('Copia de prueba: guardar está deshabilitado. Nada se guardó.', false); return; }
+  const { cambios, errs } = facturaOrigLeer(box);
+  if (errs.length) { msg.textContent = errs.join(' '); return; }
+  if (!cambios.length) { msg.textContent = 'No hay cambios en las facturas de las POs originales.'; return; }
+  btn.disabled = true;
+  try {
+    for (const c of cambios) {
+      const upd = await api('importaciones?id=eq.' + encodeURIComponent(c.id), { method: 'PATCH', body: c.body });
+      if (Array.isArray(upd) && !upd.length) throw new Error(`No se actualizó la PO ${c.numero_po} (¿permisos?).`);
+    }
+    toast(`Factura radicada actualizada en ${cambios.map(c => 'PO ' + c.numero_po).join(', ')}.`);
+    await loadAll();
+  } catch (e) { msg.textContent = 'No se pudo guardar: ' + friendlyError(e); }
+  finally { btn.disabled = false; }
 }
 
 // ------------------------------------------------------------------ formulario
@@ -1187,6 +1295,15 @@ function pagosReadEditor() {
     return o;
   }).filter(x => x.fecha || x.concepto || x.valor !== null || x.nota);
 }
+// En una PO consolidada, los campos únicos de factura se reemplazan por una línea por PO original.
+function facturaOrigMontarForm(row) {
+  const orig = originalesDe(row); if (!orig.length) return;
+  ['factura_radicada', 'factura_radicada_fecha'].forEach(k => { const el = $('in_' + k); if (el) { el.disabled = true; el.closest('div').classList.add('hidden'); } });
+  const ancla = $('in_factura_radicada')?.closest('div'); if (!ancla) return;
+  ancla.insertAdjacentHTML('beforebegin', `<div class="md:col-span-2 lg:col-span-4" id="factOrigForm"><div class="lbl">Factura radicada por PO original</div>${facturaOrigEditorHtml(orig, 'form')}</div>`);
+  const pv = $('in_proveedor_id')?.closest('div'), g = gruposProveedor(orig);
+  if (pv && g.length > 1) pv.insertAdjacentHTML('beforeend', `<div class="text-xs text-slate-600 mt-1">PO consolidada de varios proveedores: ${esc(textoProveedores(g))}. El proveedor guardado en la fila es solo uno de ellos; en la lista y la ficha se muestran todos.</div>`);
+}
 function openForm(row) {
   S.editing = row || null;
   buildForm();
@@ -1197,6 +1314,7 @@ function openForm(row) {
     $('formTitle').textContent = `Editar PO ${row.numero_po}`;
     $('formSubtitle').textContent = `${row.proveedor} · solo se guardan los campos que cambies.`;
     $('btnSaveLabel').textContent = 'Guardar cambios'; $('navFormLabel').textContent = 'Editar PO';
+    facturaOrigMontarForm(row);
   } else {
     $('in_prioridad').value = 'Normal'; $('in_estado_eta').value = 'En producción'; $('in_factura_radicada').value = 'false';
     $('in_fecha_envio_oc').value = fdate(todayBog());
@@ -1306,22 +1424,31 @@ function buildPayload(o, original) {
 async function saveForm() {
   if (S.testMode) { toast('Copia de prueba: guardar está deshabilitado. Nada se guardó.', false); return; }
   const o = readForm();
+  const fo = S.editing && $('factOrigForm') ? facturaOrigLeer($('factOrigForm')) : { cambios: [], errs: [] };
   // Regla de traslado (la aplica también la base, trigger a_trg_importaciones_traslado): si hay liquidación y no traslado, queda Terminada.
   if (o.fecha_liquidacion && !o.fecha_traslado && o.estado_eta !== 'Cancelada') o.estado_eta = 'Terminada';
   if (!['Cancelada', 'Terminada'].includes(o.estado_eta)) o.estado_eta = estadoPor(o);   // el estado sale de las fechas
   const { errs, warns } = validate(o);
+  errs.push(...fo.errs);
   const box = $('formErrors');
   if (errs.length) { box.setAttribute('role', 'alert'); box.innerHTML = '<strong>Corrige antes de guardar:</strong><ul class="list-disc pl-5 mt-1">' + errs.map(e => `<li>${esc(e)}</li>`).join('') + '</ul>'; box.classList.remove('hidden'); return; }
   box.classList.add('hidden');
   if (warns.length && !(await confirmWarnings(warns))) return;
+  // Consolidada: la factura radicada se guarda por PO original (editor propio); los campos únicos ocultos no se escriben en la consolidada.
+  if (S.editing && $('factOrigForm')) ['factura_radicada', 'factura_radicada_fecha'].forEach(k => { o[k] = S.editing[k] ?? null; });
   const body = buildPayload(o, S.editing);
-  if (S.editing && !Object.keys(body).length) { toast('No hay cambios para guardar.'); return; }
+  if (S.editing && !Object.keys(body).length && !fo.cambios.length) { toast('No hay cambios para guardar.'); return; }
   const btn = $('btnSaveForm'); btn.disabled = true; btn.classList.add('opacity-60');
   try {
     let saved;
-    if (S.editing) saved = await api('importaciones?id=eq.' + encodeURIComponent(S.editing.id), { method: 'PATCH', body });
-    else saved = await api('importaciones', { method: 'POST', body });
+    if (S.editing && Object.keys(body).length) saved = await api('importaciones?id=eq.' + encodeURIComponent(S.editing.id), { method: 'PATCH', body });
+    else if (!S.editing) saved = await api('importaciones', { method: 'POST', body });
+    for (const c of fo.cambios) {   // factura radicada de cada PO original de la consolidada
+      const upd = await api('importaciones?id=eq.' + encodeURIComponent(c.id), { method: 'PATCH', body: c.body });
+      if (Array.isArray(upd) && !upd.length) throw Object.assign(new Error(`No se actualizó la factura de la PO ${c.numero_po} (¿permisos?).`), { status: 403 });
+    }
     const id = Array.isArray(saved) && saved[0] ? saved[0].id : S.editing?.id;
+    if (S.editing && !Object.keys(body).length) saved = [{ id: S.editing.id }];
     if (S.editing && Array.isArray(saved) && !saved.length) throw Object.assign(new Error('No se actualizó ninguna fila (¿permisos?).'), { status: 403 });
     toast(S.editing ? `PO ${o.numero_po} actualizada.` : `PO ${o.numero_po} creada.`);
     S.editing = null; $('navFormLabel').textContent = 'Nueva PO';
@@ -1441,7 +1568,25 @@ async function doSplit(r, nm) {
 const CONS_PREF = 'Consolidada en ';
 const esConsolidada = r => String(r?.consolidada_con || '').trim().toLowerCase().startsWith(CONS_PREF.toLowerCase());
 const paisReg = r => (S.proveedores || []).find(p => p.id === r.proveedor_id)?.pais || r.pais || null;
-const CONS_EXCLUIR = ['numero_po', 'valor_po', 'materiales', 'observaciones', 'consolidada_con', 'estado_eta', 'fecha_embarque', 'pagos', 'eta_estimada_fpk'];   // eta_estimada_fpk: siempre calculada   // fecha_embarque: un solo embarque (campo propio); pagos: se copian todos
+const CONS_EXCLUIR = ['numero_po', 'valor_po', 'materiales', 'observaciones', 'consolidada_con', 'estado_eta', 'fecha_embarque', 'pagos', 'eta_estimada_fpk',
+  'proveedor_id', 'factura_radicada', 'factura_radicada_fecha', 'cant_bultos', 'peso_kg', 'volumen_m3'];   // eta_estimada_fpk: siempre calculada   // fecha_embarque: un solo embarque (campo propio); pagos: se copian todos
+  // proveedor_id: se conservan todos los proveedores (queda el de la primera PO); factura: cada original conserva la suya; cant_bultos: se unen; peso/volumen: se suman
+
+// Cantidad de bultos de la consolidada: se unen las cargas de las POs que tienen dato. Si todas dicen lo mismo, queda ese texto una vez;
+// si difieren, cada carga va con su PO («PO 1950: 2 cajas + PO 1953: 1 caja + PO 1957: 1 pallet»). Editable en la vista previa.
+function consBultos(rows) {
+  const con = rows.map(r => ({ po: String(r.numero_po).trim(), v: String(r.cant_bultos ?? '').trim() })).filter(x => x.v);
+  if (!con.length) return { valor: '', por: [], distintos: false };
+  const distintos = new Set(con.map(x => x.v.toLowerCase())).size > 1;
+  return { valor: distintos ? con.map(x => `PO ${x.po}: ${x.v}`).join(' + ') : con[0].v, por: con, distintos };
+}
+// Peso y volumen de la consolidada: suma de las POs que tienen dato (vacío si ninguna tiene).
+function consSuma(rows, k) {
+  const tiene = r => !(r[k] === null || r[k] === undefined || String(r[k]).trim() === '');
+  const con = rows.filter(tiene), sin = rows.filter(r => !tiene(r)).map(r => String(r.numero_po).trim());
+  const valor = con.length ? Math.round(con.reduce((a, r) => a + Number(r[k]), 0) * 1000) / 1000 : null;
+  return { valor, con: con.map(r => ({ po: String(r.numero_po).trim(), v: Number(r[k]) })), sin };
+}
 
 // Reglas para poder consolidar: mínimo 2 y todas del mismo país (proveedores_impo.pais).
 function consChequeo(rows) {
@@ -1570,8 +1715,9 @@ function consConstruir(st) {
   if (embF === undefined || (String(eb.valor || '').trim() !== '' && !embF)) errs.push('Fecha de embarque: escribe la fecha como dd/mm/aaaa.');
   if (eb.requiere && !eb.ok) pend.push('Confirmar la fecha de embarque');
   const resolv = k => { const c = st.an.campos.find(x => x.f.k === k); if (!c) return null; if (st.elec[k] && st.elec[k].sel === '__calc__') return null; const r = consResolver(c, st.elec[k], st); return r.ok ? r.v : null; };
-  const emb = embF || null, tc = resolv('tipo_carga'), provId = resolv('proveedor_id');
+  const emb = embF || null, tc = resolv('tipo_carga'), provId = st.rows[0]?.proveedor_id || null;   // proveedor de la primera PO (la fila guarda uno; se muestran todos)
   const paisC = provId ? paisDe(provId, st.rows.find(r => r.proveedor_id === provId)) : st.pais;
+  if (provId) fila.proveedor_id = provId;
 
   st.an.campos.forEach(c => {
     const r = consResolver(c, st.elec[c.f.k], st);
@@ -1579,6 +1725,11 @@ function consConstruir(st) {
     if (!r.ok) { errs.push(r.err); return; }
     if (r.v !== null && r.v !== undefined) { fila[c.f.k] = r.v; if (CON_FUENTE.includes(c.f.k) && r.fu) fila[c.f.k + '_fuente'] = r.fu; }
   });
+  // Peso y volumen: suma automática (no se pregunta).
+  if (st.peso.valor !== null) fila.peso_kg = st.peso.valor;
+  if (st.vol.valor !== null) fila.volumen_m3 = st.vol.valor;
+  // Cantidad de bultos: texto unido, editable.
+  { const b = String(st.bultos ?? '').trim(); if (b) fila.cant_bultos = b; }
   if (embF) { fila.fecha_embarque = embF; const o = eb.por.find(x => x.f === embF); fila.fecha_embarque_fuente = o ? (o.fu || 'manual') : 'manual'; }
   // ETA Firplak de la consolidada: siempre calculada con las fechas que quedan en la fila (regla dinámica).
   const eC = etaDinamica(fila, paisC); st.etaCalc = eC;
@@ -1635,6 +1786,10 @@ function consOpcionesHtml(c, e) {
   if (['date', 'number', 'text', 'textarea'].includes(c.f.t) || c.f.list) o.push(`<option value="__otro__"${e.sel === '__otro__' ? ' selected' : ''}>Escribir otro valor…</option>`);
   return o.join('');
 }
+function consNotaSin(x, rows) {
+  if (!x.sin.length || x.sin.length === rows.length) return '';
+  return `<div class="text-xs text-amber-800 mt-1">Sin dato: PO ${esc(x.sin.join(', '))}. La suma solo cuenta las POs que tienen dato.</div>`;
+}
 function consRender() {
   const st = S.cons;
   const pos = `<table class="mat-tbl"><thead><tr><th># PO</th><th>Proveedor</th><th>País</th><th>Estado</th><th class="num">Valor PO</th></tr></thead><tbody>${
@@ -1655,11 +1810,22 @@ function consRender() {
     st.mats.lista.map(m => `<tr><td class="mono">${esc(m.codigo || '—')}</td><td>${esc(m.descripcion || '')}</td><td class="num">${m.cantidad == null ? '—' : fnum(m.cantidad, 3)}${m.unidad ? ' ' + esc(m.unidad) : ''}</td><td class="text-xs">${m.desde.map(d => `${esc(d.po)}: ${d.c == null ? '?' : fnum(d.c, 3)}`).join(' + ')}${m.desde.length > 1 ? ' <span class="cons-tag s">suma</span>' : ''}</td></tr>`).join('')}</tbody></table>`
     : '<p class="text-xs text-slate-600">Ninguna de las POs tiene materiales registrados.</p>';
   $('consBody').innerHTML = `
-    <div><div class="cons-h">POs seleccionadas · país ${esc(st.pais)}</div>${pos}</div>
+    <div><div class="cons-h">POs seleccionadas · país ${esc(st.pais)}</div>${pos}
+      <div class="text-sm mt-1" id="consProveedores"><b>Proveedor${st.gruposProv.length > 1 ? 'es' : ''}:</b> ${esc(textoProveedores(st.gruposProv))}${st.gruposProv.length > 1 ? ' <span class="text-xs text-slate-600">(se conservan todos; no hay que escoger uno)</span>' : ''}</div></div>
     <div><label class="lbl" for="consNumero">Número de la consolidada</label><input class="inp" id="consNumero" value="${esc(st.numero)}"><div class="text-xs text-slate-600 mt-1">Los números unidos con guion; puedes corregirlo.</div></div>
     <div><div class="cons-h">Datos que no coinciden: elige cuál usar <span id="consPendTxt" class="cons-pend"></span></div>${secs || '<p class="text-xs text-slate-600">No hay datos en conflicto entre las POs.</p>'}</div>
     <div><div class="cons-h">Fecha de embarque (una sola: la consolidada viaja junta)</div>${consEmbHtml(st)}</div>
     ${iguales.length ? `<details class="cons-det"><summary>Datos iguales en todas las POs (${iguales.length}) — no se preguntan</summary><div class="text-xs mt-1">${iguales.join(' · ')}</div></details>` : ''}
+    <div><div class="cons-h">Carga, peso y volumen (calculados; no se preguntan)</div>
+      <div class="grid md:grid-cols-3 gap-4">
+        <div><label class="lbl" for="consBultos">Cantidad de bultos (cargas unidas; editable)</label><input class="inp" id="consBultos" value="${esc(st.bultos)}">
+          <div class="text-xs text-slate-600 mt-1">${st.bultosInfo.por.length ? 'Originales: ' + st.bultosInfo.por.map(x => `${esc(x.po)}: ${esc(x.v)}`).join(' · ') : 'Ninguna de las POs tiene cantidad de bultos.'}</div></div>
+        <div><div class="lbl">Peso (kg)</div><div class="text-sm" id="consPeso">${st.peso.valor === null ? 'Sin dato' : `<b>${fnum(st.peso.valor, 3)}</b> kg (suma)`}</div>
+          <div class="text-xs text-slate-600 mt-1">${st.peso.con.map(x => `${esc(x.po)}: ${fnum(x.v, 3)}`).join(' + ')}</div>${consNotaSin(st.peso, st.rows)}</div>
+        <div><div class="lbl">Volumen (m³)</div><div class="text-sm" id="consVolumen">${st.vol.valor === null ? 'Sin dato' : `<b>${fnum(st.vol.valor, 3)}</b> m³ (suma)`}</div>
+          <div class="text-xs text-slate-600 mt-1">${st.vol.con.map(x => `${esc(x.po)}: ${fnum(x.v, 3)}`).join(' + ')}</div>${consNotaSin(st.vol, st.rows)}</div>
+      </div>
+      <div class="text-xs text-slate-600 mt-2" id="consFacturas"><b>Factura radicada:</b> cada PO original conserva su casilla y su fecha (${st.rows.map(r => `${esc(r.numero_po)}: ${r.factura_radicada || r.factura_radicada_fecha ? 'Sí' : 'No'}${r.factura_radicada_fecha ? ' ' + fdate(r.factura_radicada_fecha) : ''}`).join(' · ')}). Se ven y editan por PO original en la ficha de la consolidada.</div></div>
     <div><div class="cons-h">Valor PO (suma)</div><div class="text-xs text-slate-600 mb-1">${sv}</div>
       <div class="flex items-center gap-3 flex-wrap"><input class="inp w-44" id="consValor" inputmode="decimal" value="${esc(st.valor)}"><label class="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" id="consValorOk"${st.valorOk ? ' checked' : ''}> Confirmo este valor PO (USD)</label></div></div>
     <div><div class="cons-h">Materiales unidos (suma por código)</div>${mt}</div>
@@ -1675,7 +1841,7 @@ function consResultadoHtml(plan, st) {
   FIELDS.forEach(fl => {
     if (fl.k === 'materiales' || !(fl.k in f)) return;
     if (fl.k === 'pagos') { lis.push(`<tr><td>${esc(fl.label)}</td><td>${pagosTablaHtml(f.pagos)}</td></tr>`); return; }
-    const v = f[fl.k]; lis.push(`<tr><td>${esc(fl.label)}</td><td>${fl.t === 'date' ? fdate(v) : fl.t === 'bool' ? (v ? 'Sí' : 'No') : fl.t === 'proveedor' ? esc(st.rows.find(r => r.proveedor_id === v)?.proveedor || v) : fl.t === 'responsable' ? esc(st.rows.find(r => r.responsable_id === v)?.responsable || v) : fl.k === 'valor_po' ? fusd(v) : fl.t === 'number' ? fnum(v, 3) : fl.k === 'observaciones' ? `<span style="white-space:pre-wrap">${esc(String(v))}</span>` : esc(String(v))}${f[fl.k + '_fuente'] ? ` <span class="text-xs text-slate-500">(fuente: ${esc(fuenteTxt(f[fl.k + '_fuente']))})</span>` : ''}</td></tr>`);
+    const v = f[fl.k]; lis.push(`<tr><td>${esc(fl.label)}</td><td>${fl.t === 'date' ? fdate(v) : fl.t === 'bool' ? (v ? 'Sí' : 'No') : fl.t === 'proveedor' ? esc(st.gruposProv.length > 1 ? textoProveedores(st.gruposProv) : (st.rows.find(r => r.proveedor_id === v)?.proveedor || v)) : fl.t === 'responsable' ? esc(st.rows.find(r => r.responsable_id === v)?.responsable || v) : fl.k === 'valor_po' ? fusd(v) : fl.t === 'number' ? fnum(v, 3) : fl.k === 'observaciones' ? `<span style="white-space:pre-wrap">${esc(String(v))}</span>` : esc(String(v))}${f[fl.k + '_fuente'] ? ` <span class="text-xs text-slate-500">(fuente: ${esc(fuenteTxt(f[fl.k + '_fuente']))})</span>` : ''}</td></tr>`);
   });
   const ok = !plan.pend.length && !plan.errs.length;
   return `<div class="cons-res ${st.confirmado ? 'done' : ''}">
@@ -1707,7 +1873,7 @@ function consAbrir() {
   const obs = rows.filter(r => String(r.observaciones || '').trim()).map(r => `PO ${r.numero_po}: ${String(r.observaciones).trim()}`).join('\n');
   const cc = [...new Set(rows.map(r => String(r.consolidada_con || '').trim()).filter(Boolean))].join(' | ');
   const pagosCopia = rows.flatMap(r => pagosReg(r).map(g => ({ ...g, po: g.po || String(r.numero_po) })));
-  S.cons = { rows, an, nu, emb: consEmbarque(rows), pagosReg: pagosCopia, mats, pais: chk.pais, numero: nu.numero, valor: conVal.length ? String(Math.round(conVal.reduce((s, r) => s + Number(r.valor_po), 0) * 100) / 100) : '', valorOk: false, obs, cc, pagos, elec: {}, confirmado: false };
+  S.cons = { rows, an, nu, gruposProv: gruposProveedor(rows), bultosInfo: consBultos(rows), bultos: consBultos(rows).valor, peso: consSuma(rows, 'peso_kg'), vol: consSuma(rows, 'volumen_m3'), emb: consEmbarque(rows), pagosReg: pagosCopia, mats, pais: chk.pais, numero: nu.numero, valor: conVal.length ? String(Math.round(conVal.reduce((s, r) => s + Number(r.valor_po), 0) * 100) / 100) : '', valorOk: false, obs, cc, pagos, elec: {}, confirmado: false };
   an.campos.filter(consNecesitaElegir).forEach(c => { S.cons.elec[c.f.k] = { sel: c.sumaPre ? '__suma__' : c.sugerido !== null ? String(c.sugerido) : '', otro: '', tocado: false }; });
   $('consTitle').textContent = `Consolidar ${rows.length} POs · ${nu.numero}`;
   consRender(); consRefrescar();
@@ -1722,6 +1888,7 @@ function consEvento(e) {
   else if (t.id === 'consEmbOk') st.emb.ok = t.checked;
   else if (t.id === 'consValor') { st.valor = t.value; st.valorOk = false; $('consValorOk').checked = false; }
   else if (t.id === 'consValorOk') st.valorOk = t.checked;
+  else if (t.id === 'consBultos') st.bultos = t.value;
   else if (t.id === 'consObs') st.obs = t.value;
   else if (t.id === 'consCC') st.cc = t.value;
   else return;
@@ -1848,6 +2015,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('btnDetailToList').addEventListener('click', () => showTab('list'));
   $('btnBackList').addEventListener('click', () => showTab('list'));
   $('btnEditPo').addEventListener('click', () => S.current && openForm(S.current));
+  $('dSecciones').addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-fact-guardar]'); if (b) facturaOrigGuardarFicha(b); });
   $('btnSplitPo').addEventListener('click', openSplit);
   $('btnSaveForm').addEventListener('click', saveForm);
   // ETA Firplak: siempre calculada; se recalcula al cambiar cualquier fecha base, el tipo de carga o el proveedor
