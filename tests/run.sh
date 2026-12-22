@@ -9,3 +9,4 @@ trap 'kill $PID 2>/dev/null' EXIT
 for i in $(seq 1 30); do curl -s -o /dev/null "http://127.0.0.1:$PORT/api/config" && break; sleep 0.3; done
 BASE="http://127.0.0.1:$PORT/" node consolidacion_multiproveedor.test.js
 BASE="http://127.0.0.1:$PORT/" node fechas_por_original.test.js
+BASE="http://127.0.0.1:$PORT/" node pagos_parciales_y_100.test.js

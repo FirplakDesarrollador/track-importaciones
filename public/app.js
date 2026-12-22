@@ -195,7 +195,59 @@ const BL_DIAS = 20;   // saldo a los 20 días del BL; BL = fecha_embarque (el tr
 function pagoAlertas(r) {
   const orig = originalesDe(r);
   if (orig.length) return pagoAlertasConsolidada(r, orig);
+  const parc = parcialDePo(r);
+  if (parc) return pagoAlertasParcial(r, parc);
   return pagoAlertasBase(r, pagosReg(r), estadoPor(r));
+}
+// Parcial creado con «Dividir en parcial»: la nota queda en observaciones como «Parcial de <base>» al inicio de una línea.
+// Acepta «Parcial de PO 1922» y notas después del número («Parcial de 1898 - viene con UPS», «Parcial de 1913, por desabastecimiento»).
+// Solo cuenta al inicio de línea, para no confundir textos como «nacionalización parcial de la tubería».
+function parcialDePo(r) {
+  const m = String(r?.observaciones || '').match(/(?:^|\n)[ \t]*parcial de\s+(?:la\s+)?(?:po\s+)?([^\n;|,]+)/i);
+  if (!m) return null;
+  const n = m[1].split(/\s[-–]\s/)[0].replace(/[\s.]+$/, '').trim();
+  return n || null;
+}
+// Busca la PO original de un parcial: por número exacto o, si se dividió una PO «N» y quedó renombrada «N-1» (convención de «Dividir en parcial»), por «N-1».
+// Si hay varias candidatas «N-1» que no son parciales, no se adivina: devuelve null.
+function buscarOriginalDeParcial(r, num) {
+  if (typeof S === 'undefined' || !S.todas) return null;
+  const k = String(num).trim().toLowerCase(), otras = S.todas.filter(o => o.id !== r.id);
+  const exact = otras.find(o => String(o.numero_po).trim().toLowerCase() === k);
+  if (exact) return exact;
+  if (!/^\d+$/.test(k)) return null;
+  const ren = otras.filter(o => String(o.numero_po).trim().toLowerCase() === k + '-1' && !parcialDePo(o));
+  return ren.length === 1 ? ren[0] : null;
+}
+// Pagos que cuentan para la PO original: los suyos, los de su consolidada que llevan su PO y los del propio parcial.
+function pagosDeOriginalParaParcial(r, orig) {
+  const k = String(orig.numero_po).trim().toLowerCase(), out = [...pagosReg(orig)];
+  let cons = null;
+  if (esConsolidada(orig) && typeof S !== 'undefined' && S.todas) {
+    const n = String(orig.consolidada_con).trim().slice(CONS_PREF.length).split(' | ')[0].trim().toLowerCase();
+    cons = S.todas.find(c => c.id !== orig.id && String(c.numero_po).trim().toLowerCase() === n) || null;
+    if (cons) out.push(...pagosReg(cons).filter(p => String(p.po || '').trim().toLowerCase() === k));
+  }
+  out.push(...pagosReg(r));
+  return { pagos: out, cons };
+}
+// Regla de Catalina: «los parciales nunca generan alertas de pago propias salvo que la original no tenga pagos registrados y la condición de pago lo requiera».
+function pagoAlertasParcial(r, num) {
+  const res = { items: [], top: null, cond: null, venc: null, parcial: true, parcialDe: num };
+  if (CERRADOS.includes(estadoPor(r))) return res;
+  const info = txt => { res.items.push({ nivel: 'info', txt }); return res; };
+  const orig = buscarOriginalDeParcial(r, num);
+  if (!orig) return info('Parcial de PO ' + num + ' (no se encontró la PO original en el tracker); no genera alertas de pago propias.');
+  const nom = String(orig.numero_po).trim();
+  if (CERRADOS.includes(estadoPor(orig))) return info('Parcial de PO ' + nom + ': la PO original está ' + estadoPor(orig).toLowerCase() + '; sin alertas de pago.');
+  const { pagos, cons } = pagosDeOriginalParaParcial(r, orig);
+  if (pagos.length) return info('Parcial de PO ' + nom + (cons ? ', consolidada en ' + String(cons.numero_po).trim() : '') + ': pagos controlados en la PO original.');
+  const cond = orig.condicion_pago || r.condicion_pago;
+  if (!parseCondicion(cond)) return res;
+  // La original no tiene ningún pago registrado y su condición exige pago: se muestra la alerta de la original.
+  const emb = r.fecha_embarque || orig.fecha_embarque || null;
+  const base = pagoAlertasBase({ ...r, condicion_pago: cond, fecha_embarque: emb }, [], estadoPor(r));
+  return { ...res, ...base, items: base.items.map(i => ({ ...i, txt: 'PO original ' + nom + ': ' + i.txt })), parcial: true, parcialDe: num };
 }
 // Proveedores de una PO consolidada (multi-proveedor): agrupa las POs originales por proveedor.
 // Varios proveedores: «CUSTOM MOLDED PRODUCTS (1950, 1953) + RISING DRAGON INTERNATIONAL INC (1957)». Un solo proveedor: solo su nombre.
@@ -269,6 +321,8 @@ function pagoAlertasBase(r, reg, est) {
   } else if (c.tipo === 'cien_bl') {
     saldoBL('Pago 100%', 100);
   } else if (c.tipo === 'split') {
+    // Un «Pago 100%» registrado cubre toda la PO aunque la condición sea 30/70, 50/50, etc.
+    if (tiene('Pago 100%')) return res;
     if (!tiene('Anticipo 1')) add('roja', `Falta anticipo ${c.p1} %.`);
     if (c.bl) saldoBL('Anticipo 2 / Saldo', c.p2);
     else if (!tiene('Anticipo 2 / Saldo')) emb ? add('roja', `Falta saldo ${c.p2} % para despachar.`) : add('aviso', `Saldo ${c.p2} % pendiente (se paga para despachar).`);
@@ -362,7 +416,7 @@ function renderPagos(r) {
       </div>`).join('')}</div>
       ${a.sueltos.length ? `<div class="text-xs text-amber-800 mb-2">${a.sueltos.length} pago(s) del registro no llevan el número de una PO original y no se cuentan en ninguna línea.</div>` : ''}`;
   } else {
-    cab = `<div class="text-sm text-slate-700 mb-2"><b>Condición de pago:</b> ${condTxt(r.condicion_pago)}${!a.cond && !CERRADOS.includes(r._estado) ? ' — sin alertas de pago para esta condición' : ''}</div>
+    cab = `<div class="text-sm text-slate-700 mb-2"><b>Condición de pago:</b> ${condTxt(r.condicion_pago)}${!a.cond && !a.parcial && !CERRADOS.includes(r._estado) ? ' — sin alertas de pago para esta condición' : ''}</div>
     ${a.items.length ? `<div class="mb-3">${alItemsHtml(a.items)}</div>` : ''}
     ${a.cond && a.cond.bl && a.venc ? `<div class="text-xs text-slate-600 mb-2">Vencimiento del saldo: <b>${fdate(a.venc)}</b> (fecha de embarque ${fdate(r.fecha_embarque)} + ${BL_DIAS} d; el tracker toma el embarque como fecha del BL).</div>` : ''}`;
   }
