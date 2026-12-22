@@ -492,18 +492,21 @@ function estadoPor(r) {
 // e) Con llegada a Firplak manda la fecha real.
 const ETA_PUERTO = { china: { LCL: 12, FCL: 10 }, usa: { LCL: 10, Air: 8 }, alemania: { LCL: 10 } };
 const ETA_PUERTO_EMB = { china: { LCL: 50, FCL: 50 }, usa: { LCL: 15, Air: 10 }, alemania: { LCL: 30 } };   // respaldo: regla del paso 2 desde el embarque
-const ETA_SALIDA = { china: { Express: 6, Air: 12 }, usa: { Express: 3 }, canada: { Air: 6, Express: 5 }, taiwan: { Express: 6 } };
+const ETA_SALIDA = { china: { Express: 6, Air: 12 }, usa: { Express: 3 }, canada: { Express: 5 }, taiwan: { Express: 6 } };
 const TIPO_TXT = { LCL: 'LCL', FCL: 'FCL', Air: 'Aéreo', Express: 'Express' };
 const PAIS_TXT = { china: 'China', usa: 'USA', alemania: 'Alemania', canada: 'Canadá', taiwan: 'Taiwán' };
 const normTipo = t => { const s = String(t || '').trim(); return /^FCL/i.test(s) ? 'FCL' : /^(air|a[eé]reo)$/i.test(s) ? 'Air' : /^express$/i.test(s) ? 'Express' : /^LCL$/i.test(s) ? 'LCL' : s || null; };
 const normPais = p => String(p || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
 const sumarDias = (iso, n) => new Date((dnum(iso) + n) * 86400000).toISOString().slice(0, 10);   // días calendario
 const paisDe = (provId, r) => (S.proveedores || []).find(p => p.id === provId)?.pais || r?.pais || null;
+// País efectivo: Canadá cuando la carga es Air sale por Miami, así que cuenta como USA (consolidar y calcular la ETA Firplak).
+// Canadá solo aplica a CG AIR cuando la carga es Express. Express, LCL o sin tipo de carga sigue siendo Canadá.
+const paisEfectivo = (pais, tipo) => normPais(pais) === 'canada' && normTipo(tipo) === 'Air' ? 'USA' : pais;
 // o: fila con las fechas (fecha_llegada_firplak, fecha_llegada_puerto, eta_puerto, fecha_embarque, fecha_estimada_salida, tipo_carga, eta_estimada_fpk)
 // → { fecha, base, baseFecha, dias, regla, grupo, txt, retraso, sinRegla, motivo }
 function etaDinamica(o, pais, hoy) {
   hoy = hoy || todayBog();
-  const k = normPais(pais), t = normTipo(o.tipo_carga), combo = `${PAIS_TXT[k] || pais || '¿país?'} ${TIPO_TXT[t] || t || '¿tipo de carga?'}`;
+  const paisEf = paisEfectivo(pais, o.tipo_carga), k = normPais(paisEf), t = normTipo(o.tipo_carga), combo = `${PAIS_TXT[k] || paisEf || '¿país?'} ${TIPO_TXT[t] || t || '¿tipo de carga?'}`;
   if (o.fecha_llegada_firplak) return { fecha: o.fecha_llegada_firplak, base: 'Llegada real a Firplak', baseFecha: o.fecha_llegada_firplak, dias: 0, regla: 'real', grupo: 'real', txt: `Llegada real a Firplak ${fdate(o.fecha_llegada_firplak)}` };
   const sinRegla = motivo => ({ fecha: o.eta_estimada_fpk || null, sinRegla: true, regla: 'sin regla / falta dato', motivo, txt: `Sin regla / falta dato: ${motivo}${o.eta_estimada_fpk ? ' Se deja la ETA guardada.' : ''}` });
   if (!k) return sinRegla('el proveedor no tiene país registrado.');
@@ -1703,7 +1706,7 @@ const esConsolidada = r => String(r?.consolidada_con || '').trim().toLowerCase()
 const paisReg = r => (S.proveedores || []).find(p => p.id === r.proveedor_id)?.pais || r.pais || null;
 // País efectivo para consolidar: Canadá cuando la carga es Air sale por Miami (USA). Express, LCL o sin tipo de carga sigue siendo Canadá.
 const esCanadaAir = r => normPais(paisReg(r)) === 'canada' && normTipo(r?.tipo_carga) === 'Air';
-function paisConsolidacion(r) { return esCanadaAir(r) ? 'USA' : paisReg(r); }
+function paisConsolidacion(r) { return paisEfectivo(paisReg(r), r?.tipo_carga); }
 // Texto de la columna País en la vista previa de consolidación (muestra por qué una PO de Canadá cuenta como USA).
 const paisConsTxt = r => esCanadaAir(r) ? paisReg(r) + ' → USA (Air por Miami)' : (paisReg(r) || '—');
 const CONS_EXCLUIR = ['numero_po', 'valor_po', 'materiales', 'observaciones', 'consolidada_con', 'estado_eta', 'fecha_embarque', 'pagos', 'eta_estimada_fpk',

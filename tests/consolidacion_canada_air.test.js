@@ -123,6 +123,61 @@ const check = (name, cond, extra) => { if (cond) { ok++; console.log('  ✓ ' + 
   }
   check('vista previa CG AIR + CG AIR: ambas «Canadá → USA (Air por Miami)»', fila(res.prevCgCg, 'T-CG-AIR')[2] === 'Canadá → USA (Air por Miami)' && fila(res.prevCgCg, 'T-CG-AIR2')[2] === 'Canadá → USA (Air por Miami)', res.prevCgCg.filas);
   check('vista previa USA + USA sin cambios en la columna País', fila(res.prevUsa, '1950')[2] === 'USA' && fila(res.prevUsa, '1957')[2] === 'USA', res.prevUsa.filas);
+  console.log('\n[6] ETA Firplak: Canadá Air usa la regla USA Aéreo');
+  const eta = await page.evaluate(() => {
+    const prov = n => S.proveedores.find(p => p.nombre === n);
+    const CG = prov('CG AIR SYSTEMES INC'), SYM = prov('SYMPLEX INTERNATIONAL, LLC');
+    const H = '2026-12-22';
+    const e = (pais, o) => { const x = etaDinamica(o, pais, H); return { fecha: x.fecha, dias: x.dias, regla: x.regla, txt: x.txt, sinRegla: !!x.sinRegla, motivo: x.motivo || null }; };
+    const limpio = { fecha_llegada_firplak: null, fecha_llegada_puerto: null, eta_puerto: null, fecha_embarque: null, fecha_estimada_salida: null, fecha_levante: null, fecha_salida_puerto: null, eta_estimada_fpk: null };
+    const out = {};
+    out.salidaCanadaAir = ETA_SALIDA.canada.Air === undefined && ETA_SALIDA.canada.Express === 5;
+    out.puerto = e('Canadá', { ...limpio, tipo_carga: 'Air', fecha_llegada_puerto: '2026-12-21' });   // llegada reciente: la ETA (29/12) aún no vence respecto a hoy 22/12
+    out.puertoUsa = e('USA', { ...limpio, tipo_carga: 'Air', fecha_llegada_puerto: '2026-12-21' });
+    out.etaPuerto = e('Canadá', { ...limpio, tipo_carga: 'Air', eta_puerto: '2026-12-15' });
+    out.embarque = e('Canadá', { ...limpio, tipo_carga: 'Air', fecha_embarque: '2026-12-10' });
+    out.salidaEst = e('Canada', { ...limpio, tipo_carga: 'Aéreo', fecha_estimada_salida: '2026-12-26' });
+    out.express = e('Canadá', { ...limpio, tipo_carga: 'Express', fecha_embarque: '2026-12-10' });
+    out.lcl = e('Canadá', { ...limpio, tipo_carga: 'LCL', fecha_embarque: '2026-12-10' });
+    out.sinTipo = e('Canadá', { ...limpio, tipo_carga: null, fecha_embarque: '2026-12-10' });
+    out.ef = { lcl: paisEfectivo('Canadá', 'LCL'), sinTipo: paisEfectivo('Canadá', null), exp: paisEfectivo('Canadá', 'Express'), air: paisEfectivo('Canadá', 'Air') };
+    // etaCalcDe (lista/ficha) con la fila real de CG AIR, en memoria
+    const mk = (numero_po, p, tipo, extra) => { const r = { ...S.todas.find(x => x.numero_po === '1950'), ...limpio, id: 'eta-' + numero_po, numero_po, proveedor_id: p.id, proveedor: p.nombre, pais: p.pais, tipo_carga: tipo, consolidada_con: null, estado_eta: 'En producción', fecha_bodega_origen: null, observaciones: null, pagos: [], ...extra }; r._estado = estadoPor(r); r._cons = false; return r; };
+    const filas = [
+      mk('E-CG-1', CG, 'Air', { fecha_embarque: '2026-12-10' }), mk('E-SYM-1', SYM, 'Air', { fecha_embarque: '2026-12-10' }),
+      mk('E-CG-2', CG, 'Air', { eta_puerto: '2026-12-15', fecha_embarque: '2026-12-10' }), mk('E-SYM-2', SYM, 'Air', { eta_puerto: '2026-12-15', fecha_embarque: '2026-12-10' }),
+    ];
+    filas.forEach(r => { if (!S.todas.some(x => x.id === r.id)) { S.todas.push(r); S.rows.push(r); } });
+    out.calcDe = Object.fromEntries(filas.map(r => { const x = etaCalcDe(r); return [r.numero_po, { fecha: x.fecha, regla: x.regla }]; }));
+    const abrir = (...ns) => {
+      S.sel.clear(); ns.forEach(n => S.sel.add(S.todas.find(r => r.numero_po === n).id));
+      consAbrir(); const st = S.cons;
+      return { primero: st.rows[0].numero_po, provId: st.plan.fila.proveedor_id, tipo: st.plan.fila.tipo_carga, eta: st.plan.fila.eta_estimada_fpk, regla: st.etaCalc && st.etaCalc.regla, errs: st.plan.errs };
+    };
+    out.cEmbCG = abrir('E-CG-1', 'E-SYM-1'); out.cEmbSYM = abrir('E-SYM-1', 'E-CG-1');
+    out.cPueCG = abrir('E-CG-2', 'E-SYM-2'); out.cPueSYM = abrir('E-SYM-2', 'E-CG-2');
+    const r1952 = S.todas.find(r => r.numero_po === '1952');
+    const x = etaCalcDe(r1952); out.real1952 = { fecha: x.fecha, regla: x.regla, txt: x.txt, guardada: r1952.eta_estimada_fpk, salida: r1952.fecha_estimada_salida, embarque: r1952.fecha_embarque, puerto: r1952.fecha_llegada_puerto, etaPuerto: r1952.eta_puerto };
+    return out;
+  });
+  check('ETA_SALIDA.canada.Air es undefined (queda solo Express: 5)', eta.salidaCanadaAir, eta.salidaCanadaAir);
+  check('CG AIR Air con llegada a puerto 21/12 → 29/12 (USA Aéreo +8), no +6', eta.puerto.fecha === '2026-12-29' && eta.puerto.dias === 8 && eta.puerto.regla === 'USA Aéreo +8 d', eta.puerto);
+  check('misma fecha que USA Air con llegada a puerto', eta.puerto.fecha === eta.puertoUsa.fecha, { cg: eta.puerto, usa: eta.puertoUsa });
+  check('CG AIR Air con ETA puerto 15/12 → 23/12 (USA Aéreo +8)', eta.etaPuerto.fecha === '2026-12-23' && eta.etaPuerto.regla === 'USA Aéreo +8 d', eta.etaPuerto);
+  check('CG AIR Air solo con embarque 10/12 → 20/12 (USA Aéreo +10 por embarque), no +6', eta.embarque.fecha === '2026-12-20' && eta.embarque.dias === 10 && /^USA Aéreo \+10 d/.test(eta.embarque.regla), eta.embarque);
+  check('CG AIR «Aéreo» solo con salida estimada 26/12 → 05/01/2027 (+10)', eta.salidaEst.fecha === '2027-01-05' && /^USA Aéreo \+10 d/.test(eta.salidaEst.regla), eta.salidaEst);
+  check('el texto de la ETA dice «USA Aéreo» y no «Canadá Aéreo»', /USA Aéreo/.test(eta.embarque.txt) && !/Canadá/.test(eta.embarque.txt), eta.embarque.txt);
+  check('CG AIR Express con embarque 10/12 → 15/12 (Canadá Express +5)', eta.express.fecha === '2026-12-15' && eta.express.regla === 'Canadá Express +5 d', eta.express);
+  check('CG AIR LCL → sin regla (no se convierte a USA)', eta.lcl.sinRegla && /Canadá LCL/.test(eta.lcl.motivo), eta.lcl);
+  check('CG AIR sin tipo de carga → sin regla (no se convierte a USA)', eta.sinTipo.sinRegla && /falta el tipo de carga/.test(eta.sinTipo.motivo), eta.sinTipo);
+  check('paisEfectivo: Air → USA; Express, LCL y sin tipo → Canadá', eta.ef.air === 'USA' && eta.ef.exp === 'Canadá' && eta.ef.lcl === 'Canadá' && eta.ef.sinTipo === 'Canadá', eta.ef);
+  check('etaCalcDe (lista/ficha): CG AIR Air = Symplex Air', eta.calcDe['E-CG-1'].fecha === eta.calcDe['E-SYM-1'].fecha && eta.calcDe['E-CG-2'].fecha === eta.calcDe['E-SYM-2'].fecha && eta.calcDe['E-CG-1'].fecha === '2026-12-20' && eta.calcDe['E-CG-2'].fecha === '2026-12-23', eta.calcDe);
+  check('consolidada CG AIR primero + Symplex (embarque 10/12) → 20/12, USA Aéreo', eta.cEmbCG.primero === 'E-CG-1' && eta.cEmbCG.eta === '2026-12-20' && /^USA Aéreo/.test(eta.cEmbCG.regla || ''), eta.cEmbCG);
+  check('consolidada Symplex primero + CG AIR (embarque) → misma ETA', eta.cEmbSYM.primero === 'E-SYM-1' && eta.cEmbSYM.eta === eta.cEmbCG.eta, { cg: eta.cEmbCG, sym: eta.cEmbSYM });
+  check('consolidada CG AIR primero + Symplex (ETA puerto 15/12) → 23/12, USA Aéreo', eta.cPueCG.eta === '2026-12-23' && /^USA Aéreo \+8 d/.test(eta.cPueCG.regla || ''), eta.cPueCG);
+  check('consolidada Symplex primero + CG AIR (ETA puerto) → misma ETA', eta.cPueSYM.eta === eta.cPueCG.eta, { cg: eta.cPueCG, sym: eta.cPueSYM });
+  console.log('    1952 real (fixture local): ' + JSON.stringify(eta.real1952));
+
   check('sin errores de JavaScript en la página', errs.length === 0, errs);
   console.log('\nResultado: ' + ok + ' OK, ' + fail + ' fallas');
   await b.close();
