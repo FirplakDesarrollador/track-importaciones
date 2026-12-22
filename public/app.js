@@ -1701,6 +1701,11 @@ async function doSplit(r, nm) {
 const CONS_PREF = 'Consolidada en ';
 const esConsolidada = r => String(r?.consolidada_con || '').trim().toLowerCase().startsWith(CONS_PREF.toLowerCase());
 const paisReg = r => (S.proveedores || []).find(p => p.id === r.proveedor_id)?.pais || r.pais || null;
+// País efectivo para consolidar: Canadá cuando la carga es Air sale por Miami (USA). Express, LCL o sin tipo de carga sigue siendo Canadá.
+const esCanadaAir = r => normPais(paisReg(r)) === 'canada' && normTipo(r?.tipo_carga) === 'Air';
+function paisConsolidacion(r) { return esCanadaAir(r) ? 'USA' : paisReg(r); }
+// Texto de la columna País en la vista previa de consolidación (muestra por qué una PO de Canadá cuenta como USA).
+const paisConsTxt = r => esCanadaAir(r) ? paisReg(r) + ' → USA (Air por Miami)' : (paisReg(r) || '—');
 const CONS_EXCLUIR = ['numero_po', 'valor_po', 'materiales', 'observaciones', 'consolidada_con', 'estado_eta', 'fecha_embarque', 'pagos', 'eta_estimada_fpk',
   'proveedor_id', 'factura_radicada', 'factura_radicada_fecha', 'cant_bultos', 'peso_kg', 'volumen_m3', 'fecha_envio_oc', 'fecha_bodega_origen'];   // eta_estimada_fpk: siempre calculada   // fecha_embarque: un solo embarque (campo propio); pagos: se copian todos
   // proveedor_id: se conservan todos los proveedores (queda el de la primera PO); factura: cada original conserva la suya; cant_bultos: se unen; peso/volumen: se suman
@@ -1735,14 +1740,14 @@ function consSuma(rows, k) {
   return { valor, con: con.map(r => ({ po: String(r.numero_po).trim(), v: Number(r[k]) })), sin };
 }
 
-// Reglas para poder consolidar: mínimo 2 y todas del mismo país (proveedores_impo.pais).
+// Reglas para poder consolidar: mínimo 2 y todas del mismo país efectivo (paisConsolidacion: Canadá + Air cuenta como USA, sale por Miami).
 function consChequeo(rows) {
   if (rows.length < 2) return { ok: false, tipo: 'min', msg: rows.length ? 'Selecciona al menos 2 POs para consolidar.' : 'Marca 2 o más POs activas para consolidarlas.' };
   const sinPais = rows.filter(r => !normPais(paisReg(r)));
   if (sinPais.length) return { ok: false, tipo: 'pais', msg: `No se puede consolidar: el proveedor de ${sinPais.map(r => r.numero_po).join(', ')} no tiene país registrado.` };
   const g = new Map();
-  rows.forEach(r => { const k = normPais(paisReg(r)); if (!g.has(k)) g.set(k, { pais: paisReg(r), pos: [] }); g.get(k).pos.push(r.numero_po); });
-  if (g.size > 1) return { ok: false, tipo: 'pais', msg: 'No se pueden consolidar POs de países distintos: ' + [...g.values()].map(x => `${x.pais} (${x.pos.join(', ')})`).join(' · ') + '. Todas deben ser del mismo país.' };
+  rows.forEach(r => { const k = normPais(paisConsolidacion(r)); if (!g.has(k)) g.set(k, { pais: paisConsolidacion(r), pos: [], miami: [] }); const x = g.get(k); x.pos.push(r.numero_po); if (esCanadaAir(r)) x.miami.push(r.numero_po); });
+  if (g.size > 1) return { ok: false, tipo: 'pais', msg: 'No se pueden consolidar POs de países distintos: ' + [...g.values()].map(x => `${x.pais} (${x.pos.join(', ')}${x.miami.length ? `; ${x.miami.join(', ')} de Canadá Air cuenta${x.miami.length > 1 ? 'n' : ''} como USA porque sale${x.miami.length > 1 ? 'n' : ''} por Miami` : ''})`).join(' · ') + '. Todas deben ser del mismo país.' };
   const ge = new Map();
   rows.forEach(r => { if (!ge.has(r._estado)) ge.set(r._estado, []); ge.get(r._estado).push(r.numero_po); });
   if (ge.size > 1) return { ok: false, tipo: 'etapa', msg: 'Las POs están en etapas distintas (' + [...ge.entries()].map(([e, pos]) => `${e}: ${pos.join(', ')}`).join(' · ') + '). Deben estar en la misma etapa para consolidarlas: actualiza sus fechas primero.' };
@@ -1949,7 +1954,7 @@ function consNotaSin(x, rows) {
 function consRender() {
   const st = S.cons;
   const pos = `<table class="mat-tbl"><thead><tr><th># PO</th><th>Proveedor</th><th>País</th><th>Estado</th><th class="num">Valor PO</th></tr></thead><tbody>${
-    st.rows.map(r => `<tr><td class="mono">${esc(r.numero_po)}</td><td>${esc(r.proveedor)}</td><td>${esc(paisReg(r) || '—')}</td><td>${esc(r._estado)}</td><td class="num">${fusd(r.valor_po)}</td></tr>`).join('')}</tbody></table>`;
+    st.rows.map(r => `<tr><td class="mono">${esc(r.numero_po)}</td><td>${esc(r.proveedor)}</td><td>${esc(paisConsTxt(r))}</td><td>${esc(r._estado)}</td><td class="num">${fusd(r.valor_po)}</td></tr>`).join('')}</tbody></table>`;
   const conf = st.an.campos.filter(consNecesitaElegir);
   const secs = SECTIONS.map(([s, title]) => {
     const cs = conf.filter(c => c.f.sec === s); if (!cs.length) return '';
