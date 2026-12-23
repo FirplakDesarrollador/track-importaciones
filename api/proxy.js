@@ -10,6 +10,8 @@ const ALLOWED = {
   proveedores_impo: READ_ONLY,
   importaciones: ['GET', 'POST', 'PATCH'],
   importaciones_historial: READ_ONLY,
+  // Nacionalizaciones parciales (Fase 2, 23/12/2026): se leen, crean y editan; nunca se borran (se cancelan con estado = 'cancelada').
+  importaciones_nacionalizaciones: ['GET', 'POST', 'PATCH'],
 };
 // leadtime_real_dias es calculada: nunca se envía
 const WRITABLE_COLS = new Set([
@@ -22,6 +24,8 @@ const WRITABLE_COLS = new Set([
   'consolidada_con', 'observaciones', 'materiales', 'updated_at', 'factura_radicada_fecha',
   'fecha_bodega_origen_fuente', 'fecha_embarque_fuente', 'fecha_llegada_puerto_fuente', 'fecha_pago_impuestos_fuente', 'fecha_levante_fuente', 'fecha_salida_puerto_fuente', 'fecha_llegada_firplak_fuente', 'fecha_liquidacion_fuente', 'fecha_traslado_fuente', 'anticipo1_fecha_pago_fuente', 'anticipo2_fecha_pago_fuente', 'factura_radicada_fecha_fuente', 'fecha_entrega_conteo', 'fecha_entrega_conteo_fuente',
 ]);
+// Columnas que se pueden escribir en importaciones_nacionalizaciones
+const NAC_WRITABLE_COLS = new Set(['importacion_id', 'orden', 'descripcion', 'motivo_separacion', 'referencia_aduana', 'estado', 'observaciones', 'fecha_pago_impuestos', 'fecha_pago_impuestos_fuente', 'fecha_levante', 'fecha_levante_fuente', 'fecha_salida_puerto', 'fecha_salida_puerto_fuente', 'fecha_llegada_firplak', 'fecha_llegada_firplak_fuente', 'fecha_entrega_conteo', 'fecha_entrega_conteo_fuente', 'fecha_liquidacion', 'fecha_liquidacion_fuente', 'fecha_traslado', 'fecha_traslado_fuente']);
 const MAX_BODY = 256 * 1024;
 
 function send(res, code, obj) {
@@ -115,7 +119,8 @@ module.exports = async function handler(req, res) {
       }
     } catch { return send(res, 400, { message: 'JSON inválido' }); }
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return send(res, 400, { message: 'Se espera un solo registro' });
-    const extra = Object.keys(payload).filter(k => !WRITABLE_COLS.has(k)).sort();
+    const permitidas = resource === 'importaciones_nacionalizaciones' ? NAC_WRITABLE_COLS : WRITABLE_COLS;
+    const extra = Object.keys(payload).filter(k => !permitidas.has(k)).sort();
     if (extra.length) return send(res, 400, { message: 'Columnas no permitidas: ' + extra.join(', ') });
     if (method === 'PATCH') {
       const keys = [...new Set([...params.keys()])];

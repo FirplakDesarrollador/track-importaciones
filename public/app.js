@@ -1002,19 +1002,287 @@ function diasVsEta(r) {
     : `<span class="text-slate-600">faltan ${-d} d</span>`;
 }
 
+
+// ------------------------------------------------------------------ nacionalizaciones parciales (Fase 2, Catalina 23/12/2026)
+// Una importación con un solo embarque puede nacionalizarse por lotes (p. ej. mercancía urgente separada por la aduana).
+// Cada lote vive en public.importaciones_nacionalizaciones con sus 7 fechas. Las importaciones sin lotes activos se comportan igual que antes.
+const NAC_FECHAS = ['fecha_pago_impuestos', 'fecha_levante', 'fecha_salida_puerto', 'fecha_llegada_firplak', 'fecha_entrega_conteo', 'fecha_liquidacion', 'fecha_traslado'];
+const NAC_ESTADOS = ['en_proceso', 'terminada', 'cancelada'];
+const NAC_ESTADO_TXT = { en_proceso: 'En proceso', terminada: 'Terminada', cancelada: 'Cancelada' };
+const NAC_COLS_TXT = ['descripcion', 'motivo_separacion', 'referencia_aduana', 'observaciones'];
+const nacLista = r => Array.isArray(r && r._nacionalizaciones) ? r._nacionalizaciones : [];
+const nacActivos = lotes => (lotes || []).filter(l => l && l.estado !== 'cancelada').sort((a, b) => (a.orden || 0) - (b.orden || 0));
+// Un lote está terminado si su estado es «terminada» o tiene liquidación o traslado.
+const nacTerminado = l => !!l && (l.estado === 'terminada' || !!l.fecha_liquidacion || !!l.fecha_traslado);
+// Avance de un lote = posición del último hito con fecha (los hitos previos a la separación vienen de la importación).
+function nacAvance(r, l) {
+  let idx = -1;
+  HITOS.forEach((h, i) => { const v = NAC_FECHAS.includes(h.k) ? l[h.k] : r[h.k]; if (v) idx = i; });
+  return idx;
+}
+// Lote activo más atrasado/pendiente: primero los no terminados; entre ellos, el de menor avance; empate → menor orden.
+function nacMasAtrasado(r, act) {
+  const pend = act.filter(l => !nacTerminado(l));
+  const pool = pend.length ? pend : act;
+  return [...pool].sort((a, b) => (nacTerminado(a) - nacTerminado(b)) || (nacAvance(r, a) - nacAvance(r, b)) || ((a.orden || 0) - (b.orden || 0)))[0] || null;
+}
+// «Fila» del lote para reutilizar estadoPor / evaluarEstancamiento: datos de la importación + las 7 fechas del lote.
+function nacFilaLote(r, l) {
+  const f = { ...r };
+  NAC_FECHAS.forEach(k => { f[k] = l[k] || null; f[k + '_fuente'] = l[k + '_fuente'] || null; });
+  if (nacTerminado(l)) f.estado_eta = 'Terminada';
+  else if (f.estado_eta === 'Terminada') f.estado_eta = 'En tránsito';   // el estado manual «Terminada» de la importación no cierra un lote abierto
+  return f;
+}
+// KPI de llegada: solo cuando todos los lotes activos llegaron; se toma la última llegada.
+function nacLlegadaKpi(lotes) {
+  const act = nacActivos(lotes);
+  if (!act.length || !act.every(l => l.fecha_llegada_firplak)) return null;
+  return act.map(l => l.fecha_llegada_firplak).sort().slice(-1)[0];
+}
+// Aplica el resultado de los lotes sobre la fila cargada (solo en memoria). Sin lotes activos no cambia nada.
+function nacAplicar(r) {
+  const act = nacActivos(nacLista(r));
+  if (!act.length) { r._nac = null; return r; }
+  const terminados = act.filter(nacTerminado).length;
+  const todos = terminados === act.length;
+  const atrasado = nacMasAtrasado(r, act);
+  r._nac = { activos: act.length, terminados, todos, atrasado };
+  if (r.estado_eta !== 'Cancelada') {
+    if (todos) r._estado = 'Terminada';
+    else { const f = nacFilaLote(r, atrasado); r._estado = estadoPor(f); r._est = evaluarEstancamiento(f); }
+  }
+  if (todos && r._estado === 'Terminada') r._est = { nivel: 'cerrada' };
+  const lleg = nacLlegadaKpi(act);
+  r._nacLlegada = lleg;
+  if (lleg) {
+    r.dias_vs_eta_oc = r.eta_segun_oc ? ddiff(lleg, r.eta_segun_oc) : null;
+    r.llego_a_tiempo = r.eta_segun_oc ? lleg <= r.eta_segun_oc : null;
+    r.leadtime_real_dias = r.fecha_envio_oc ? ddiff(lleg, r.fecha_envio_oc) : null;
+  } else { r.dias_vs_eta_oc = null; r.llego_a_tiempo = null; r.leadtime_real_dias = null; }
+  r._venc = !CERRADOS.includes(r._estado) && !lleg && !!etaRef(r) && etaRef(r) < todayBog();
+  return r;
+}
+function nacChipTexto(r) { return r && r._nac ? 'Parcial ' + r._nac.terminados + '/' + r._nac.activos : ''; }
+function nacResumenTooltip(r) {
+  return nacLista(r).slice().sort((a, b) => (a.orden || 0) - (b.orden || 0)).map(l =>
+    'Lote ' + l.orden + ': ' + (l.descripcion || '') + ' — ' + (l.estado === 'cancelada' ? 'Cancelada' : nacTerminado(l) ? 'Terminada' : NAC_ESTADO_TXT[l.estado] || l.estado)
+    + (l.fecha_llegada_firplak ? ' · llegada Firplak ' + fdate(l.fecha_llegada_firplak) : '')).join('\n');
+}
+function nacChipHtml(r) {
+  if (!r || !r._nac) return '';
+  return '<span class="nac-chip" title="' + esc(nacResumenTooltip(r)) + '">' + esc(nacChipTexto(r)) + '</span>';
+}
+// Sincronización de la fila padre: para cada una de las 7 fechas, si todos los lotes activos la tienen → la mayor (y su fuente); si alguno no → null.
+// Devuelve solo los campos que cambian respecto de la fila padre. Sin lotes activos devuelve {} (no toca la importación).
+function nacSyncPadre(padre, lotes) {
+  const act = nacActivos(lotes);
+  const body = {};
+  if (!act.length) return body;
+  NAC_FECHAS.forEach(k => {
+    let val = null, fu = null;
+    if (act.every(l => l[k])) {
+      const best = [...act].sort((a, b) => String(b[k]).localeCompare(String(a[k])))[0];
+      val = best[k]; fu = best[k + '_fuente'] || null;
+    }
+    if ((padre[k] ?? null) !== val) body[k] = val;
+    if ((padre[k + '_fuente'] ?? null) !== fu && ((padre[k] ?? null) !== val || (padre[k + '_fuente'] ?? null) !== fu)) body[k + '_fuente'] = fu;
+  });
+  return body;
+}
+// Primera separación: Lote 1 precarga las 7 fechas y fuentes actuales de la importación; Lote 2 arranca vacío, en proceso.
+function nacPrecargaInicial(padre) {
+  const base = () => { const l = { id: null, estado: 'en_proceso', descripcion: '', motivo_separacion: null, referencia_aduana: null, observaciones: null }; NAC_FECHAS.forEach(k => { l[k] = null; l[k + '_fuente'] = null; }); return l; };
+  const l1 = { ...base(), orden: 1 };
+  NAC_FECHAS.forEach(k => { l1[k] = padre[k] || null; l1[k + '_fuente'] = padre[k] ? (padre[k + '_fuente'] || null) : null; });
+  return [l1, { ...base(), orden: 2 }];
+}
+function nacValidar(lotes, padre) {
+  const errs = [], warns = [];
+  (lotes || []).forEach(l => {
+    const n = 'Lote ' + l.orden;
+    if (!String(l.descripcion || '').trim()) errs.push(n + ': la descripción es obligatoria.');
+    if (!NAC_ESTADOS.includes(l.estado)) errs.push(n + ': estado no válido.');
+    NAC_FECHAS.forEach(k => { if (String(l[k] || '').startsWith('invalida:')) errs.push(n + ' · ' + FLD(k).label + ': escribe la fecha como dd/mm/aaaa.'); });
+    if (l.estado !== 'cancelada' && l.fecha_llegada_firplak && padre && padre.fecha_envio_oc && l.fecha_llegada_firplak < padre.fecha_envio_oc)
+      errs.push(n + ': la llegada a Firplak no puede ser anterior al envío de la OC (el leadtime quedaría negativo).');
+  });
+  return { errs, warns };
+}
+
+// ---- ficha: sección «Nacionalizaciones parciales»
+function nacLotePill(l) {
+  const t = l.estado === 'cancelada' ? 'Cancelada' : nacTerminado(l) ? 'Terminada' : 'En proceso';
+  return '<span class="nac-pill nac-' + (l.estado === 'cancelada' ? 'cancelada' : nacTerminado(l) ? 'terminada' : 'proceso') + '">' + t + '</span>';
+}
+function nacFichaHtml(r) {
+  const lotes = nacLista(r).slice().sort((a, b) => (a.orden || 0) - (b.orden || 0));
+  const cards = lotes.map(l => '<div class="nac-lote' + (l.estado === 'cancelada' ? ' nac-lote-cancelado' : '') + '">'
+    + '<div class="nac-lote-h"><span class="nac-lote-t">Lote ' + esc(l.orden) + ' · ' + esc(l.descripcion || '') + '</span>' + nacLotePill(l) + '</div>'
+    + '<div class="nac-lote-m">' + (l.motivo_separacion ? 'Motivo: <b>' + esc(l.motivo_separacion) + '</b>' : 'Motivo: —')
+    + ' · Ref. aduana / DIM: ' + (l.referencia_aduana ? '<b>' + esc(l.referencia_aduana) + '</b>' : '—') + '</div>'
+    + '<div class="nac-fechas">' + NAC_FECHAS.map(k => '<div class="nac-f"><div class="nac-f-k">' + esc(FLD(k).label) + '</div><div class="nac-f-v' + (l[k] ? '' : ' sin') + '">' + (l[k] ? fdate(l[k]) : 'sin fecha') + '</div>'
+      + (l[k] && l[k + '_fuente'] ? '<div class="nac-f-s">' + esc(fuenteTxt(l[k + '_fuente'])) + '</div>' : '') + '</div>').join('') + '</div>'
+    + (l.observaciones ? '<div class="nac-obs">' + esc(l.observaciones) + '</div>' : '')
+    + '</div>').join('');
+  const nota = lotes.length
+    ? '<p class="nac-nota">El estado, las alertas y los KPI de llegada siguen al lote más atrasado; la importación solo queda «Terminada» cuando todos los lotes activos terminan. Los KPI de llegada usan la última llegada a Firplak cuando todos los lotes activos llegaron.</p>'
+    : '<p class="nac-nota">Esta importación no tiene nacionalizaciones parciales. Si la aduana separa mercancía de este embarque, agrega los lotes para registrar sus fechas por separado.</p>';
+  return nota + cards + '<div class="nac-acciones"><button type="button" class="nac-btn" data-nac-agregar>+ Agregar nacionalización parcial</button></div>';
+}
+function nacMontarFicha(r) {
+  const lotes = nacLista(r);
+  const badge = r._nac ? '<span class="d-count">' + esc(nacChipTexto(r)) + '</span>' : '';
+  const html = seccionHtml('nacionalizaciones', 'Nacionalizaciones parciales', nacFichaHtml(r), D_OPEN.nacionalizaciones ?? lotes.length > 0, badge);
+  const cont = $('dSecciones');
+  const log = cont.querySelector('details[data-sec="logistica"]');
+  if (log) log.insertAdjacentHTML('afterend', html); else cont.insertAdjacentHTML('beforeend', html);
+  const b = cont.querySelector('[data-nac-agregar]');
+  if (b) b.addEventListener('click', () => { if (!S.current) return; openForm(S.current); nacAgregar(); const ed = $('nacEditor'); if (ed) ed.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+  cont.querySelectorAll('details.d-sec[data-sec="nacionalizaciones"]').forEach(d => d.addEventListener('toggle', () => { D_OPEN.nacionalizaciones = d.open; }));
+}
+
+// ---- edición: editor compacto de lotes
+const NAC_ED = { activo: false, lotes: [], padre: null };
+function nacEditorMontar() {
+  let box = $('nacEditor');
+  if (!box) {
+    box = document.createElement('div'); box.id = 'nacEditor'; box.className = 'nac-editor';
+    $('poForm').insertAdjacentElement('afterend', box);
+    box.addEventListener('click', nacEditorClick);
+    box.addEventListener('input', nacEditorInput);
+    box.addEventListener('change', nacEditorInput);
+  }
+  NAC_ED.activo = false; NAC_ED.lotes = []; NAC_ED.padre = S.editing || null;
+  if (!S.editing) { box.innerHTML = ''; box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  NAC_ED.lotes = nacLista(S.editing).map(l => ({ ...l }));
+  NAC_ED.activo = NAC_ED.lotes.length > 0;
+  nacEditorRender();
+}
+function nacAgregar() {
+  if (!NAC_ED.padre) { toast('Guarda primero la PO para agregar nacionalizaciones parciales.', false); return; }
+  if (!NAC_ED.lotes.length) { NAC_ED.lotes = nacPrecargaInicial(NAC_ED.padre); NAC_ED.activo = true; }
+  else {
+    const max = Math.max(...NAC_ED.lotes.map(l => l.orden || 0));
+    const l = { id: null, orden: max + 1, estado: 'en_proceso', descripcion: '', motivo_separacion: null, referencia_aduana: null, observaciones: null };
+    NAC_FECHAS.forEach(k => { l[k] = null; l[k + '_fuente'] = null; });
+    NAC_ED.lotes.push(l); NAC_ED.activo = true;
+  }
+  nacEditorRender();
+}
+function nacEditorRender() {
+  const box = $('nacEditor'); if (!box) return;
+  if (!NAC_ED.padre) { box.innerHTML = ''; return; }
+  if (!NAC_ED.lotes.length) {
+    box.innerHTML = '<div class="sec-title">Nacionalizaciones parciales</div><p class="nac-nota">Sin nacionalizaciones parciales. Si la aduana separa mercancía de este embarque, agrega los lotes.</p>'
+      + '<button type="button" class="nac-btn" data-nac-add>+ Agregar nacionalización parcial</button>';
+    return;
+  }
+  const campo = (l, i, k, label, tipo) => {
+    const v = l[k];
+    if (tipo === 'estado') return '<div><label class="lbl">' + label + '</label><select class="inp" data-nac-i="' + i + '" data-nac-k="estado">' + NAC_ESTADOS.map(e => '<option value="' + e + '"' + (l.estado === e ? ' selected' : '') + '>' + NAC_ESTADO_TXT[e] + '</option>').join('') + '</select></div>';
+    if (tipo === 'date') return '<div><label class="lbl">' + esc(label) + '</label><input type="text" inputmode="numeric" placeholder="dd/mm/aaaa" maxlength="10" autocomplete="off" data-fecha class="inp" data-nac-i="' + i + '" data-nac-k="' + k + '" value="' + (v ? fdate(v) : '') + '">'
+      + (v && l[k + '_fuente'] ? '<div class="nac-f-s">' + esc(fuenteTxt(l[k + '_fuente'])) + '</div>' : '') + '</div>';
+    if (tipo === 'textarea') return '<div class="nac-wide"><label class="lbl">' + label + '</label><textarea rows="2" class="inp" data-nac-i="' + i + '" data-nac-k="' + k + '">' + esc(v || '') + '</textarea></div>';
+    return '<div><label class="lbl">' + label + (k === 'descripcion' ? ' <span class="text-rose-500">*</span>' : '') + '</label><input type="text" class="inp" data-nac-i="' + i + '" data-nac-k="' + k + '" value="' + esc(v || '') + '"></div>';
+  };
+  box.innerHTML = '<div class="sec-title">Nacionalizaciones parciales</div>'
+    + '<p class="nac-nota">Lote 1 se precarga con las fechas actuales de la importación. Al guardar, cada una de las 7 fechas de la importación queda con la mayor fecha de los lotes activos solo si todos la tienen; si algún lote activo aún no la tiene, queda vacía en la importación. Los lotes no se borran: se cancelan.</p>'
+    + NAC_ED.lotes.map((l, i) => '<div class="nac-lote' + (l.estado === 'cancelada' ? ' nac-lote-cancelado' : '') + '" data-nac-lote="' + i + '">'
+      + '<div class="nac-lote-h"><span class="nac-lote-t">Lote ' + esc(l.orden) + (l.id ? '' : ' (nuevo)') + '</span>' + nacLotePill(l)
+      + (l.estado !== 'cancelada' ? '<button type="button" class="nac-cancel" data-nac-cancel="' + i + '">Cancelar lote</button>' : '') + '</div>'
+      + '<div class="nac-grid">' + campo(l, i, 'descripcion', 'Descripción') + campo(l, i, 'motivo_separacion', 'Motivo de la separación') + campo(l, i, 'referencia_aduana', 'Referencia aduana / DIM') + campo(l, i, 'estado', 'Estado', 'estado')
+      + NAC_FECHAS.map(k => campo(l, i, k, FLD(k).label, 'date')).join('') + campo(l, i, 'observaciones', 'Observaciones', 'textarea') + '</div></div>').join('')
+    + '<button type="button" class="nac-btn" data-nac-add>+ Agregar nacionalización parcial</button>';
+}
+function nacEditorClick(e) {
+  const t = e.target;
+  if (t.closest('[data-nac-add]')) { nacAgregar(); return; }
+  const c = t.closest('[data-nac-cancel]');
+  if (c) {
+    const l = NAC_ED.lotes[Number(c.dataset.nacCancel)];
+    if (l && confirm('¿Cancelar el Lote ' + l.orden + (l.descripcion ? ' (' + l.descripcion + ')' : '') + '? Queda registrado como «Cancelada» y deja de contar en el estado, las alertas y los KPI.')) { l.estado = 'cancelada'; NAC_ED.activo = true; nacEditorRender(); }
+  }
+}
+function nacEditorInput(e) {
+  const el = e.target; if (!el.dataset || el.dataset.nacI === undefined) return;
+  const l = NAC_ED.lotes[Number(el.dataset.nacI)], k = el.dataset.nacK; if (!l) return;
+  NAC_ED.activo = true;
+  if (NAC_FECHAS.includes(k)) {
+    if (e.type !== 'change' && e.type !== 'input') return;
+    if (e.type === 'input') return;   // se interpreta al salir del campo / cambiar
+    const raw = (el.value || '').trim();
+    const v = raw === '' ? null : (parseFecha(raw) ?? 'invalida:' + raw);
+    if ((l[k] ?? null) !== v) { l[k] = v; l[k + '_fuente'] = v && !String(v).startsWith('invalida:') ? 'manual' : (v ? l[k + '_fuente'] : null); }
+    return;
+  }
+  if (k === 'estado' && el.value === 'cancelada' && l.estado !== 'cancelada') {
+    if (!confirm('¿Cancelar el Lote ' + l.orden + '? Queda registrado como «Cancelada» y deja de contar en el estado, las alertas y los KPI.')) { el.value = l.estado; return; }
+  }
+  l[k] = k === 'estado' ? el.value : ((el.value || '').trim() || (k === 'descripcion' ? '' : null));
+  if (k === 'estado') nacEditorRender();
+}
+// Normaliza fechas escritas que no dispararon change (por si acaso) antes de validar.
+function nacEditorLeer() {
+  const box = $('nacEditor'); if (!box) return NAC_ED.lotes;
+  box.querySelectorAll('[data-nac-k]').forEach(el => {
+    const l = NAC_ED.lotes[Number(el.dataset.nacI)], k = el.dataset.nacK; if (!l) return;
+    if (NAC_FECHAS.includes(k)) {
+      const raw = (el.value || '').trim();
+      const v = raw === '' ? null : (parseFecha(raw) ?? 'invalida:' + raw);
+      const prev = l[k] ?? null;
+      if (prev !== v && !(typeof prev === 'string' && prev.startsWith('invalida:') && typeof v === 'string' && v.startsWith('invalida:'))) {
+        l[k] = v; l[k + '_fuente'] = v && !String(v).startsWith('invalida:') ? 'manual' : (v ? l[k + '_fuente'] : null);
+      }
+    }
+  });
+  return NAC_ED.lotes;
+}
+function nacPayloadLote(l, importacionId) {
+  const b = { importacion_id: importacionId, orden: l.orden, descripcion: String(l.descripcion || '').trim(), motivo_separacion: l.motivo_separacion || null, referencia_aduana: l.referencia_aduana || null, estado: l.estado, observaciones: l.observaciones || null };
+  NAC_FECHAS.forEach(k => { b[k] = l[k] || null; b[k + '_fuente'] = l[k] ? (l[k + '_fuente'] || null) : null; });
+  return b;
+}
+async function nacGuardarLotes(importacionId) {
+  const orig = nacLista(NAC_ED.padre);
+  for (const l of NAC_ED.lotes) {
+    const b = nacPayloadLote(l, importacionId);
+    if (!l.id) { await api('importaciones_nacionalizaciones', { method: 'POST', body: b }); continue; }
+    const o = orig.find(x => x.id === l.id);
+    const patch = {};
+    Object.keys(b).forEach(k => { if (k !== 'importacion_id' && (!o || (o[k] ?? null) !== (b[k] ?? null))) patch[k] = b[k]; });
+    if (Object.keys(patch).length) {
+      const upd = await api('importaciones_nacionalizaciones?id=eq.' + encodeURIComponent(l.id), { method: 'PATCH', body: patch });
+      if (Array.isArray(upd) && !upd.length) throw Object.assign(new Error('No se actualizó el Lote ' + l.orden + ' (¿permisos?).'), { status: 403 });
+    }
+  }
+}
+async function nacSincronizarPadre(importacionId, padre) {
+  const rows = await api('importaciones_nacionalizaciones?select=*&importacion_id=eq.' + encodeURIComponent(importacionId) + '&order=orden.asc');
+  const body = nacSyncPadre(padre, rows || []);
+  if (!Object.keys(body).length) return;
+  body.updated_at = new Date().toISOString();
+  await api('importaciones?id=eq.' + encodeURIComponent(importacionId), { method: 'PATCH', body });
+}
+
 // ------------------------------------------------------------------ carga de datos
 async function loadAll() {
   $('errorBanner').classList.add('hidden');
   const rb = $('btnReload'); rb.disabled = true; rb.setAttribute('aria-busy', 'true'); rb.classList.add('is-loading');
   try {
-    const [rows, resp] = await Promise.all([
+    const [rows, resp, nacs] = await Promise.all([
       api('v_importaciones_metricas?select=*&order=numero_po.asc'),
       api('responsables?select=id,nombre,activo&order=nombre.asc'),
+      api('importaciones_nacionalizaciones?select=*&order=importacion_id.asc,orden.asc').catch(() => []),   // si no se puede leer, las importaciones se muestran como antes
     ]);
+    const nacPorImp = new Map();
+    (Array.isArray(nacs) ? nacs : []).forEach(l => { if (!nacPorImp.has(l.importacion_id)) nacPorImp.set(l.importacion_id, []); nacPorImp.get(l.importacion_id).push(l); });
     // Las originales ya consolidadas (consolidada_con = «Consolidada en N») no se borran: salen de la lista activa y de las cifras. S.todas las conserva.
     S.todas = (rows || []).map(r => ({ ...r, _estado: estadoPor(r), _venc: vencidaPor(r), _est: evaluarEstancamiento(r), _cons: esConsolidada(r) }));
     S.todas.forEach(r => { r._eta = etaCalcDe(r); });
-    S.todas.forEach(r => { r._venc = vencidaPor(r); r._pago = pagoAlertas(r); r._factura = facturaAlerta(r); });
+    S.todas.forEach(r => { r._nacionalizaciones = (nacPorImp.get(r.id) || []).sort((a, b) => (a.orden || 0) - (b.orden || 0)); nacAplicar(r); });
+    S.todas.forEach(r => { if (!r._nac) r._venc = vencidaPor(r); r._pago = pagoAlertas(r); r._factura = facturaAlerta(r); });
     S.rows = S.todas.filter(r => !r._cons);
     S.sel = new Set([...S.sel].filter(id => S.rows.some(r => r.id === id)));
     S.responsables = (resp || []).filter(r => r.activo !== false);
@@ -1110,7 +1378,7 @@ function renderList() {
   $('listBody').innerHTML = rows.length ? rows.map(r => `
     <tr class="row-link hover:bg-slate-50 cursor-pointer ${r._venc ? 'row-vencida' : ''} ${S.sel.has(r.id) ? 'cons-sel' : ''} ${r._cons ? 'cons-oculta' : ''}" data-id="${esc(r.id)}" tabindex="0" aria-label="Abrir PO ${esc(r.numero_po)}">
       <td class="px-2 py-2.5 cons-cell">${CERRADOS.includes(r._estado) || r._cons ? '' : `<input type="checkbox" data-sel="${esc(r.id)}" class="rounded" ${S.sel.has(r.id) ? 'checked' : ''} aria-label="Seleccionar la PO ${esc(r.numero_po)} para consolidar">`}</td>
-      <td class="px-3 py-2.5 font-bold text-slate-900 min-w-[110px] max-w-[160px] break-words">${r._venc ? '<span class="text-rose-600 text-xs" title="Vencida">⚠</span> ' : ''}${esc(r.numero_po)}<div class="mt-1 font-normal">${badgePrio(r.prioridad)}</div>${r._cons ? `<div class="text-xs font-semibold text-indigo-700">${esc(r.consolidada_con)}</div>` : ''}</td>
+      <td class="px-3 py-2.5 font-bold text-slate-900 min-w-[110px] max-w-[160px] break-words">${r._venc ? '<span class="text-rose-600 text-xs" title="Vencida">⚠</span> ' : ''}${esc(r.numero_po)}<div class="mt-1 font-normal">${badgePrio(r.prioridad)}</div>${r._cons ? `<div class="text-xs font-semibold text-indigo-700">${esc(r.consolidada_con)}</div>` : ''}${r._nac ? '<div class="mt-1 font-normal">' + nacChipHtml(r) + '</div>' : ''}</td>
       <td class="px-3 py-2.5 min-w-[180px] max-w-[260px]"><div class="font-medium text-slate-800 text-xs sm:text-sm">${esc(proveedorTxt(r))}</div><div class="text-xs text-slate-500">${esc(r.pais || '')}</div>${matSummary(r)}</td>
       <td class="px-3 py-2.5 text-slate-700">${esc(r.responsable || '—')}</td>
       <td class="px-3 py-2.5 whitespace-nowrap">${badgeEstado(r._estado)}${CERRADOS.includes(r._estado) ? '' : (retrasoChip(r) ? '<div class="mt-1">' + retrasoChip(r) + '</div>' : '') + pagosMini(r)}</td>
@@ -1174,6 +1442,7 @@ function renderDetail() {
   if (S.fichaPo !== r.id) { Object.keys(D_OPEN).forEach(k => delete D_OPEN[k]); S.fichaPo = r.id; }
   renderStepper(r); renderPagos(r); renderHistorial(r);
   renderFichaNueva(r);
+  nacMontarFicha(r);
   $('dMeta').textContent = `Creada: ${r.created_at ? new Date(r.created_at).toLocaleString('es-CO', { timeZone: 'America/Bogota' }) : '—'} · Última edición: ${r.updated_at ? new Date(r.updated_at).toLocaleString('es-CO', { timeZone: 'America/Bogota' }) : '—'} (hora Bogotá)`;
   icons();
 }
@@ -1449,6 +1718,7 @@ function openForm(row) {
     $('btnSaveLabel').textContent = 'Guardar PO'; $('navFormLabel').textContent = 'Nueva PO';
   }
   etaSync();
+  nacEditorMontar();
   showTab('form');
 }
 function readForm() {
@@ -1557,6 +1827,9 @@ async function saveForm() {
   if (!['Cancelada', 'Terminada'].includes(o.estado_eta)) o.estado_eta = estadoPor(o);   // el estado sale de las fechas
   const { errs, warns } = validate(o);
   errs.push(...fo.errs, ...fe.errs);
+  const nacEditado = !!(S.editing && NAC_ED.activo && $('nacEditor'));
+  const nacLotes = nacEditado ? nacEditorLeer() : [];
+  if (nacEditado) errs.push(...nacValidar(nacLotes, { ...S.editing, fecha_envio_oc: o.fecha_envio_oc }).errs);
   const box = $('formErrors');
   if (errs.length) { box.setAttribute('role', 'alert'); box.innerHTML = '<strong>Corrige antes de guardar:</strong><ul class="list-disc pl-5 mt-1">' + errs.map(e => `<li>${esc(e)}</li>`).join('') + '</ul>'; box.classList.remove('hidden'); return; }
   box.classList.add('hidden');
@@ -1569,7 +1842,7 @@ async function saveForm() {
     if (fe.cambios.length) Object.assign(o, fechasRefCambios(S.editing, originalesDe(S.editing), fe.nuevos));
   }
   const body = buildPayload(o, S.editing);
-  if (S.editing && !Object.keys(body).length && !fo.cambios.length && !fe.cambios.length) { toast('No hay cambios para guardar.'); return; }
+  if (S.editing && !Object.keys(body).length && !fo.cambios.length && !fe.cambios.length && !nacEditado) { toast('No hay cambios para guardar.'); return; }
   const btn = $('btnSaveForm'); btn.disabled = true; btn.classList.add('opacity-60');
   try {
     let saved;
@@ -1582,6 +1855,14 @@ async function saveForm() {
     for (const c of fe.cambios) {   // fecha envío OC / bodega origen de cada PO original de la consolidada
       const upd = await api('importaciones?id=eq.' + encodeURIComponent(c.id), { method: 'PATCH', body: c.body });
       if (Array.isArray(upd) && !upd.length) throw Object.assign(new Error(`No se actualizaron las fechas de la PO ${c.numero_po} (¿permisos?).`), { status: 403 });
+    }
+    const idNac = Array.isArray(saved) && saved[0] ? saved[0].id : S.editing?.id;
+    if (nacEditado && idNac) {
+      await nacGuardarLotes(idNac);
+      // La fila padre queda con la foto de los lotes (las 7 fechas) para que la vista de métricas coincida.
+      const padreActual = { ...S.editing, ...body };
+      if (Array.isArray(saved) && saved[0]) Object.assign(padreActual, saved[0]);
+      await nacSincronizarPadre(idNac, padreActual);
     }
     const id = Array.isArray(saved) && saved[0] ? saved[0].id : S.editing?.id;
     if (S.editing && !Object.keys(body).length) saved = [{ id: S.editing.id }];

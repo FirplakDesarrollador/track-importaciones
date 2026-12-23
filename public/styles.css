@@ -153,3 +153,34 @@ tr.cons-sel{background:#eef2ff}tr.cons-oculta{opacity:.6}
 /* Factura radicada por PO original (PO consolidada) */
 .fact-orig-tbl select.inp,.fact-orig-tbl input.inp{min-width:110px;padding-top:4px;padding-bottom:4px}
 .fact-orig .err{border-color:#e11d48}
+
+/* Nacionalizaciones parciales (Fase 2, 23/12/2026) */
+.nac-chip{display:inline-flex;align-items:center;padding:1px 6px;border-radius:6px;border:1px solid #c7d2fe;background:#eef2ff;color:#3730a3;font-size:11px;font-weight:700;white-space:nowrap}
+.nac-nota{font-size:12px;color:#475569;margin-bottom:8px}
+.nac-lote{border:1px solid #e2e8f0;border-radius:12px;padding:10px 12px;margin-bottom:8px;background:#fff}
+.nac-lote-cancelado{opacity:.6;background:#f8fafc}
+.nac-lote-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px}
+.nac-lote-t{font-size:13px;font-weight:700;color:#0f172a}
+.nac-lote-m{font-size:12px;color:#475569;margin-bottom:6px}
+.nac-pill{display:inline-flex;padding:1px 8px;border-radius:999px;border:1px solid;font-size:11px;font-weight:700}
+.nac-proceso{background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe}
+.nac-terminada{background:#ecfdf5;color:#047857;border-color:#a7f3d0}
+.nac-cancelada{background:#f1f5f9;color:#64748b;border-color:#e2e8f0}
+.nac-fechas{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+@media (min-width:768px){.nac-fechas{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media (min-width:1024px){.nac-fechas{grid-template-columns:repeat(7,minmax(0,1fr))}}
+.nac-f{border:1px solid #f1f5f9;border-radius:8px;padding:6px 8px;background:#f8fafc}
+.nac-f-k{font-size:11px;color:#475569;font-weight:600}
+.nac-f-v{font-size:13px;color:#1e293b;font-weight:700}
+.nac-f-v.sin{color:#94a3b8;font-weight:500;font-style:italic}
+.nac-f-s{font-size:11px;color:#64748b}
+.nac-obs{font-size:12px;color:#334155;margin-top:6px;white-space:pre-wrap}
+.nac-acciones{margin-top:6px}
+.nac-btn{padding:6px 12px;border-radius:10px;border:1px solid #c7d2fe;background:#eef2ff;color:#3730a3;font-size:12px;font-weight:700}
+.nac-btn:hover{background:#e0e7ff}
+.nac-editor{margin-top:24px;padding-top:16px;border-top:1px solid #f1f5f9}
+.nac-grid{display:grid;grid-template-columns:1fr;gap:10px}
+@media (min-width:768px){.nac-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (min-width:1024px){.nac-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.nac-wide{grid-column:1/-1}
+.nac-cancel{margin-left:auto;font-size:12px;font-weight:600;color:#be123c;text-decoration:underline}

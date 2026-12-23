@@ -11,6 +11,9 @@ RESP = json.load(open(os.path.join(D, 'responsables.json')))
 PROV = json.load(open(os.path.join(D, 'proveedores.json')))
 ST = {'V': copy.deepcopy(BASE)}
 WRITES = []
+NACF = os.path.join(D, 'nacionalizaciones.json')
+NAC_BASE = json.load(open(NACF)) if os.path.exists(NACF) else []
+NAC = {'L': copy.deepcopy(NAC_BASE)}
 
 def recalc(r):
     p = next((p for p in PROV if p['id'] == r.get('proveedor_id')), None)
@@ -32,14 +35,21 @@ class H(SimpleHTTPRequestHandler):
         if u.path == '/api/responsables': return s.j(RESP)
         if u.path == '/api/proveedores_impo': return s.j(PROV)
         if u.path == '/api/importaciones_historial': return s.j([])
+        if u.path == '/api/importaciones_nacionalizaciones':
+            q = urllib.parse.parse_qs(u.query); f = q.get('importacion_id', [''])[0].replace('eq.', '')
+            return s.j([l for l in NAC['L'] if not f or l['importacion_id'] == f])
+        if u.path == '/__nac': return s.j(NAC['L'])
         if u.path == '/__writes': return s.j(WRITES)
         if u.path == '/__data': return s.j(ST['V'])
         if u.path == '/__reset':
-            ST['V'] = copy.deepcopy(BASE); WRITES.clear(); return s.j({'ok': True})
+            ST['V'] = copy.deepcopy(BASE); NAC['L'] = copy.deepcopy(NAC_BASE); WRITES.clear(); return s.j({'ok': True})
         if u.path.startswith('/api/'): return s.j([], 200)
         return super().do_GET()
     def do_POST(s):
         u = urllib.parse.urlparse(s.path)
+        if u.path == '/api/importaciones_nacionalizaciones':
+            b = s.body(); row = dict(b); row['id'] = 'nac-' + uuid.uuid4().hex[:12]; NAC['L'].append(row)
+            WRITES.append({'method': 'POST', 'tabla': 'importaciones_nacionalizaciones', 'body': b, 'id': row['id']}); return s.j([row], 201)
         if u.path != '/api/importaciones': return s.j({'message': 'no permitido'}, 405)
         b = s.body(); row = dict(b); row['id'] = 'test-' + uuid.uuid4().hex[:12]; recalc(row)
         ST['V'].append(row); WRITES.append({'method': 'POST', 'body': b, 'id': row['id']})
@@ -47,6 +57,11 @@ class H(SimpleHTTPRequestHandler):
         return s.j([row], 201)
     def do_PATCH(s):
         u = urllib.parse.urlparse(s.path); q = urllib.parse.parse_qs(u.query)
+        if u.path == '/api/importaciones_nacionalizaciones':
+            q = urllib.parse.parse_qs(u.query); i = q.get('id', [''])[0].replace('eq.', ''); b = s.body()
+            rows = [l for l in NAC['L'] if l['id'] == i]
+            for l in rows: l.update(b)
+            WRITES.append({'method': 'PATCH', 'tabla': 'importaciones_nacionalizaciones', 'id': i, 'body': b}); return s.j(rows)
         if not u.path.startswith('/api/importaciones'): return s.j({'message': 'no permitido'}, 405)
         i = q.get('id', [''])[0].replace('eq.', ''); b = s.body()
         rows = [r for r in ST['V'] if r['id'] == i]

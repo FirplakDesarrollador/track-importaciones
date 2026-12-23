@@ -41,7 +41,11 @@ ALLOWED = {
     "proveedores_impo": READ_ONLY,
     "importaciones": {"GET", "POST", "PATCH"},
     "importaciones_historial": READ_ONLY,
+    # Nacionalizaciones parciales: se leen, crean y editan; nunca se borran (se cancelan con estado = 'cancelada').
+    "importaciones_nacionalizaciones": {"GET", "POST", "PATCH"},
 }
+# Columnas que se pueden escribir en importaciones_nacionalizaciones
+NAC_WRITABLE_COLS = {"importacion_id", "orden", "descripcion", "motivo_separacion", "referencia_aduana", "estado", "observaciones", "fecha_pago_impuestos", "fecha_pago_impuestos_fuente", "fecha_levante", "fecha_levante_fuente", "fecha_salida_puerto", "fecha_salida_puerto_fuente", "fecha_llegada_firplak", "fecha_llegada_firplak_fuente", "fecha_entrega_conteo", "fecha_entrega_conteo_fuente", "fecha_liquidacion", "fecha_liquidacion_fuente", "fecha_traslado", "fecha_traslado_fuente"}
 # Columnas que se pueden escribir en importaciones (leadtime_real_dias es calculada: nunca se envía)
 WRITABLE_COLS = {
     "proveedor_id", "prioridad", "numero_po", "responsable_id", "fecha_envio_oc",
@@ -212,7 +216,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(400, {"message": "JSON inválido"})
             if not isinstance(payload, dict):
                 return self._json(400, {"message": "Se espera un solo registro"})
-            extra = set(payload) - WRITABLE_COLS
+            extra = set(payload) - (NAC_WRITABLE_COLS if resource == "importaciones_nacionalizaciones" else WRITABLE_COLS)
             if extra:
                 return self._json(400, {"message": "Columnas no permitidas: " + ", ".join(sorted(extra))})
             if method == "PATCH":
