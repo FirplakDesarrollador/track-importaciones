@@ -184,3 +184,5 @@ tr.cons-sel{background:#eef2ff}tr.cons-oculta{opacity:.6}
 @media (min-width:1024px){.nac-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
 .nac-wide{grid-column:1/-1}
 .nac-cancel{margin-left:auto;font-size:12px;font-weight:600;color:#be123c;text-decoration:underline}
+.nac-quitar{margin-left:auto;font-size:12px;font-weight:600;color:#475569;text-decoration:underline}
+.nac-quitar:hover{color:#0f172a}

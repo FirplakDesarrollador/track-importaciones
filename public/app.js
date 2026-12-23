@@ -1101,9 +1101,9 @@ function nacValidar(lotes, padre) {
   const errs = [], warns = [];
   (lotes || []).forEach(l => {
     const n = 'Lote ' + l.orden;
-    if (!String(l.descripcion || '').trim()) errs.push(n + ': la descripción es obligatoria.');
+    if (l.estado !== 'cancelada' && !String(l.descripcion || '').trim()) errs.push(n + ': la descripción es obligatoria.');   // un lote cancelado no exige descripción
     if (!NAC_ESTADOS.includes(l.estado)) errs.push(n + ': estado no válido.');
-    NAC_FECHAS.forEach(k => { if (String(l[k] || '').startsWith('invalida:')) errs.push(n + ' · ' + FLD(k).label + ': escribe la fecha como dd/mm/aaaa.'); });
+    NAC_FECHAS.forEach(k => { if (l.estado !== 'cancelada' && String(l[k] || '').startsWith('invalida:')) errs.push(n + ' · ' + FLD(k).label + ': escribe la fecha como dd/mm/aaaa.'); });   // en un lote cancelado una fecha mal escrita no bloquea: se descarta al guardar
     if (l.estado !== 'cancelada' && l.fecha_llegada_firplak && padre && padre.fecha_envio_oc && l.fecha_llegada_firplak < padre.fecha_envio_oc)
       errs.push(n + ': la llegada a Firplak no puede ser anterior al envío de la OC (el leadtime quedaría negativo).');
   });
@@ -1185,20 +1185,39 @@ function nacEditorRender() {
     if (tipo === 'date') return '<div><label class="lbl">' + esc(label) + '</label><input type="text" inputmode="numeric" placeholder="dd/mm/aaaa" maxlength="10" autocomplete="off" data-fecha class="inp" data-nac-i="' + i + '" data-nac-k="' + k + '" value="' + (v ? fdate(v) : '') + '">'
       + (v && l[k + '_fuente'] ? '<div class="nac-f-s">' + esc(fuenteTxt(l[k + '_fuente'])) + '</div>' : '') + '</div>';
     if (tipo === 'textarea') return '<div class="nac-wide"><label class="lbl">' + label + '</label><textarea rows="2" class="inp" data-nac-i="' + i + '" data-nac-k="' + k + '">' + esc(v || '') + '</textarea></div>';
-    return '<div><label class="lbl">' + label + (k === 'descripcion' ? ' <span class="text-rose-500">*</span>' : '') + '</label><input type="text" class="inp" data-nac-i="' + i + '" data-nac-k="' + k + '" value="' + esc(v || '') + '"></div>';
+    return '<div><label class="lbl">' + label + (k === 'descripcion' && l.estado !== 'cancelada' ? ' <span class="text-rose-500">*</span>' : '') + '</label><input type="text" class="inp" data-nac-i="' + i + '" data-nac-k="' + k + '" value="' + esc(v || '') + '"></div>';
   };
   box.innerHTML = '<div class="sec-title">Nacionalizaciones parciales</div>'
     + '<p class="nac-nota">Lote 1 se precarga con las fechas actuales de la importación. Al guardar, cada una de las 7 fechas de la importación queda con la mayor fecha de los lotes activos solo si todos la tienen; si algún lote activo aún no la tiene, queda vacía en la importación. Los lotes no se borran: se cancelan.</p>'
     + NAC_ED.lotes.map((l, i) => '<div class="nac-lote' + (l.estado === 'cancelada' ? ' nac-lote-cancelado' : '') + '" data-nac-lote="' + i + '">'
       + '<div class="nac-lote-h"><span class="nac-lote-t">Lote ' + esc(l.orden) + (l.id ? '' : ' (nuevo)') + '</span>' + nacLotePill(l)
-      + (l.estado !== 'cancelada' ? '<button type="button" class="nac-cancel" data-nac-cancel="' + i + '">Cancelar lote</button>' : '') + '</div>'
+      + (!l.id ? '<button type="button" class="nac-quitar" data-nac-quitar="' + i + '" title="Descarta este lote nuevo, que aún no se ha guardado">Quitar lote</button>'
+        : l.estado !== 'cancelada' ? '<button type="button" class="nac-cancel" data-nac-cancel="' + i + '">Cancelar lote</button>' : '') + '</div>'
       + '<div class="nac-grid">' + campo(l, i, 'descripcion', 'Descripción') + campo(l, i, 'motivo_separacion', 'Motivo de la separación') + campo(l, i, 'referencia_aduana', 'Referencia aduana / DIM') + campo(l, i, 'estado', 'Estado', 'estado')
       + NAC_FECHAS.map(k => campo(l, i, k, FLD(k).label, 'date')).join('') + campo(l, i, 'observaciones', 'Observaciones', 'textarea') + '</div></div>').join('')
     + '<button type="button" class="nac-btn" data-nac-add>+ Agregar nacionalización parcial</button>';
 }
+// Lotes nuevos (!id): reasigna su «orden» después del mayor «orden» de los lotes ya guardados, en el orden en que aparecen, sin colisiones.
+function nacRenumerarNuevos() {
+  let next = Math.max(0, ...NAC_ED.lotes.filter(l => l.id).map(l => Number(l.orden) || 0));
+  NAC_ED.lotes.forEach(l => { if (!l.id) l.orden = ++next; });
+}
+// Quita del editor un lote nuevo aún no guardado (no existe en BD, así que no requiere DELETE). Los lotes guardados solo se cancelan.
+function nacQuitarNuevo(i) {
+  const l = NAC_ED.lotes[i];
+  if (!l || l.id) return;
+  nacEditorLeer();
+  NAC_ED.lotes.splice(i, 1);
+  nacRenumerarNuevos();
+  // Sin lotes en el editor: si la importación no tenía lotes guardados vuelve al estado inicial; si los tenía, se deja activo para no perder otros cambios.
+  if (!NAC_ED.lotes.length) NAC_ED.activo = nacLista(NAC_ED.padre).length > 0;
+  nacEditorRender();
+}
 function nacEditorClick(e) {
   const t = e.target;
   if (t.closest('[data-nac-add]')) { nacAgregar(); return; }
+  const q = t.closest('[data-nac-quitar]');
+  if (q) { nacQuitarNuevo(Number(q.dataset.nacQuitar)); return; }
   const c = t.closest('[data-nac-cancel]');
   if (c) {
     const l = NAC_ED.lotes[Number(c.dataset.nacCancel)];
@@ -1217,7 +1236,7 @@ function nacEditorInput(e) {
     if ((l[k] ?? null) !== v) { l[k] = v; l[k + '_fuente'] = v && !String(v).startsWith('invalida:') ? 'manual' : (v ? l[k + '_fuente'] : null); }
     return;
   }
-  if (k === 'estado' && el.value === 'cancelada' && l.estado !== 'cancelada') {
+  if (k === 'estado' && el.value === 'cancelada' && l.estado !== 'cancelada' && l.id) {
     if (!confirm('¿Cancelar el Lote ' + l.orden + '? Queda registrado como «Cancelada» y deja de contar en el estado, las alertas y los KPI.')) { el.value = l.estado; return; }
   }
   l[k] = k === 'estado' ? el.value : ((el.value || '').trim() || (k === 'descripcion' ? '' : null));
@@ -1241,15 +1260,20 @@ function nacEditorLeer() {
 }
 function nacPayloadLote(l, importacionId) {
   const b = { importacion_id: importacionId, orden: l.orden, descripcion: String(l.descripcion || '').trim(), motivo_separacion: l.motivo_separacion || null, referencia_aduana: l.referencia_aduana || null, estado: l.estado, observaciones: l.observaciones || null };
-  NAC_FECHAS.forEach(k => { b[k] = l[k] || null; b[k + '_fuente'] = l[k] ? (l[k + '_fuente'] || null) : null; });
+  NAC_FECHAS.forEach(k => { const v = l[k] && !String(l[k]).startsWith('invalida:') ? l[k] : null; b[k] = v; b[k + '_fuente'] = v ? (l[k + '_fuente'] || null) : null; });
   return b;
 }
+// Lote nuevo (aún no guardado) en estado «Cancelada»: nunca existió en BD, así que no se inserta (ni vacío ni con datos escritos).
+const nacNuevoCancelado = l => !l.id && l.estado === 'cancelada';
 async function nacGuardarLotes(importacionId) {
   const orig = nacLista(NAC_ED.padre);
   for (const l of NAC_ED.lotes) {
+    if (nacNuevoCancelado(l)) continue;
+    const o = l.id ? orig.find(x => x.id === l.id) : null;
+    // Lote guardado cancelado con una fecha mal escrita: se conserva la fecha que ya tenía en BD (no se borra ni se envía un valor inválido).
+    if (o && l.estado === 'cancelada') NAC_FECHAS.forEach(k => { if (String(l[k] || '').startsWith('invalida:')) { l[k] = o[k] || null; l[k + '_fuente'] = o[k] ? (o[k + '_fuente'] || null) : null; } });
     const b = nacPayloadLote(l, importacionId);
     if (!l.id) { await api('importaciones_nacionalizaciones', { method: 'POST', body: b }); continue; }
-    const o = orig.find(x => x.id === l.id);
     const patch = {};
     Object.keys(b).forEach(k => { if (k !== 'importacion_id' && (!o || (o[k] ?? null) !== (b[k] ?? null))) patch[k] = b[k]; });
     if (Object.keys(patch).length) {

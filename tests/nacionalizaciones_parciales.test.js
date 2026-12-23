@@ -184,6 +184,128 @@ const check = (name, cond, extra) => { if (cond) { ok++; console.log('  ✓ ' + 
     await page.fill('#fSearch', ''); await page.evaluate(() => { document.getElementById('fTodas').checked = true; renderList(); }); await page.waitForTimeout(300); await page.screenshot({ path: OUT + '/01_lista.png' });
   }
 
+  console.log('[9] Quitar lote nuevo, cancelar lote nuevo vacío y cancelar lote existente (corrección 23/12/2026)');
+  const nacWrites = async () => (await (await fetch(BASE + '__writes')).json()).filter(w => w.tabla === 'importaciones_nacionalizaciones');
+  const allWrites = async () => (await (await fetch(BASE + '__writes')).json());
+  const nacRows = async (po) => { const d = await (await fetch(BASE + '__data')).json(); const r = d.find(x => x.numero_po === po); const L = await (await fetch(BASE + '__nac')).json(); return L.filter(l => r && l.importacion_id === r.id).sort((a, b) => a.orden - b.orden); };
+  const edState = () => page.evaluate(() => ({
+    lotes: NAC_ED.lotes.map(l => ({ id: l.id || null, orden: l.orden, estado: l.estado, descripcion: l.descripcion })),
+    activo: NAC_ED.activo,
+    dom: [...document.querySelectorAll('#nacEditor [data-nac-lote]')].map(d => ({ t: d.querySelector('.nac-lote-t').textContent, quitar: !!d.querySelector('[data-nac-quitar]'), cancelar: !!d.querySelector('[data-nac-cancel]'),
+      ast: /\*/.test(d.querySelector('[data-nac-k="descripcion"]').closest('div').querySelector('label').textContent), req: d.querySelector('[data-nac-k="descripcion"]').hasAttribute('required'), estado: d.querySelector('[data-nac-k="estado"]').value })),
+    errHidden: document.getElementById('formErrors').classList.contains('hidden'), err: document.getElementById('formErrors').textContent,
+  }));
+  const abrirEdicion = async (po) => { await page.evaluate((po) => { const r = S.todas.find(x => x.numero_po === po); openDetail(r.id); }, po); await page.waitForTimeout(200); await page.click('#btnEditPo'); await page.waitForTimeout(300); };
+
+  // 9a. Indicador * y botón «Quitar lote» en un lote nuevo; descartarlo antes de guardar
+  await abrirEdicion('1950');
+  await page.click('#nacEditor [data-nac-add]'); await page.waitForTimeout(200);
+  let e9 = await edState();
+  check('al agregar, aparece Lote 3 (nuevo) con «Quitar lote» y sin «Cancelar lote»', e9.dom.length === 3 && e9.dom[2].t === 'Lote 3 (nuevo)' && e9.dom[2].quitar && !e9.dom[2].cancelar, e9.dom);
+  check('lotes guardados muestran «Cancelar lote» y no «Quitar lote»', e9.dom[0].cancelar && !e9.dom[0].quitar && e9.dom[1].cancelar && !e9.dom[1].quitar, e9.dom);
+  check('* en Descripción presente con estado En proceso', e9.dom.every(d => d.ast && !d.req), e9.dom);
+  await page.click('#nacEditor [data-nac-add]'); await page.waitForTimeout(200);
+  await page.fill('#nacEditor [data-nac-lote="3"] [data-nac-k="descripcion"]', 'Lote cuatro escrito');
+  await page.click('#nacEditor [data-nac-lote="2"] [data-nac-quitar]'); await page.waitForTimeout(200);
+  e9 = await edState();
+  check('«Quitar lote» descarta el lote nuevo del editor', e9.lotes.length === 3 && e9.dom.length === 3 && !e9.lotes.some(l => l.orden === 4 && !l.id), e9);
+  check('el lote nuevo restante conserva lo escrito y se renumera a orden 3 (sin colisión con los guardados 1 y 2)', e9.lotes[2].id === null && e9.lotes[2].orden === 3 && e9.lotes[2].descripcion === 'Lote cuatro escrito' && e9.dom[2].t === 'Lote 3 (nuevo)', e9);
+  let w0 = (await nacWrites()).length;
+  await page.click('#nacEditor [data-nac-lote="2"] [data-nac-quitar]'); await page.waitForTimeout(200);
+  e9 = await edState();
+  check('quitados todos los nuevos, quedan los 2 lotes guardados', e9.lotes.length === 2 && e9.lotes.every(l => l.id), e9.lotes);
+  await page.click('#btnSaveForm'); await page.waitForTimeout(800);
+  let w1 = await nacWrites();
+  check('guardar tras descartar: ninguna inserción ni DELETE de lotes', w1.length === w0 && !(await allWrites()).some(w => w.method === 'DELETE'), { antes: w0, despues: w1.length });
+  check('BD de prueba: 1950 sigue con 2 lotes', (await nacRows('1950')).length === 2, await nacRows('1950'));
+
+  // 9b. Cancelar un lote nuevo vacío desde el selector de estado
+  await abrirEdicion('1950');
+  await page.click('#nacEditor [data-nac-add]'); await page.waitForTimeout(200);
+  await page.selectOption('#nacEditor [data-nac-lote="2"] [data-nac-k="estado"]', 'cancelada'); await page.waitForTimeout(200);
+  e9 = await edState();
+  check('Lote 3 (nuevo) en Cancelada: sin * en Descripción y sin atributo required', e9.dom[2].estado === 'cancelada' && !e9.dom[2].ast && !e9.dom[2].req, e9.dom[2]);
+  check('* sigue presente en los lotes En proceso', e9.dom[0].ast && e9.dom[1].ast, e9.dom);
+  check('Lote 3 (nuevo) cancelado conserva «Quitar lote»', e9.dom[2].quitar, e9.dom[2]);
+  if (OUT) { const lote3 = await page.$('#nacEditor [data-nac-lote="2"]'); await page.evaluate(() => document.getElementById('nacEditor').scrollIntoView()); await page.screenshot({ path: OUT + '/fix_lote3_nuevo_cancelada_quitar.png', fullPage: true }); if (lote3) await lote3.screenshot({ path: OUT + '/fix_lote3_nuevo_cancelada_quitar_detalle.png' }); }
+  w0 = (await nacWrites()).length;
+  await page.click('#btnSaveForm'); await page.waitForTimeout(800);
+  e9 = await edState();
+  w1 = await nacWrites();
+  check('cancelar lote nuevo vacío: no muestra «descripción es obligatoria» y guarda', !/descripción es obligatoria/.test(e9.err) || e9.errHidden, e9);
+  check('cancelar lote nuevo vacío: no inserta fila vacía ni hace DELETE', w1.length === w0 && !(await allWrites()).some(w => w.method === 'DELETE'), w1.slice(w0));
+  check('BD de prueba: 1950 sigue con 2 lotes (sin lote fantasma)', (await nacRows('1950')).length === 2, await nacRows('1950'));
+
+  // 9c. Cancelar un lote existente con descripción y otro existente sin descripción
+  await fetch(BASE + '__reset'); await page.reload({ waitUntil: 'networkidle' }); await page.waitForFunction(() => typeof S !== 'undefined' && S.todas && S.todas.length > 0);
+  // preparar en memoria del mock: PO con 2 lotes guardados, el segundo sin descripción (caso borde)
+  const prep = await page.evaluate(async () => {
+    const mkL = async (po) => { const r = S.todas.find(x => x.numero_po === po); return r.id; };
+    return { a: await mkL('1950'), b: await mkL('1953') };
+  });
+  const post = (body) => fetch(BASE + 'api/importaciones_nacionalizaciones', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  await post({ importacion_id: prep.a, orden: 1, descripcion: 'Tubería flexible', estado: 'en_proceso' });
+  await post({ importacion_id: prep.a, orden: 2, descripcion: 'Resto del embarque', estado: 'en_proceso' });
+  await post({ importacion_id: prep.b, orden: 1, descripcion: 'Lote con descripción', estado: 'en_proceso' });
+  await post({ importacion_id: prep.b, orden: 2, descripcion: '', estado: 'en_proceso' });
+  await page.reload({ waitUntil: 'networkidle' }); await page.waitForFunction(() => typeof S !== 'undefined' && S.todas && S.todas.length > 0);
+
+  await abrirEdicion('1950');
+  await page.click('#nacEditor [data-nac-lote="1"] [data-nac-cancel]'); await page.waitForTimeout(200);
+  e9 = await edState();
+  check('lote existente cancelado (con descripción): queda Cancelada, sin * y sin botón de quitar', e9.lotes[1].estado === 'cancelada' && !e9.dom[1].ast && !e9.dom[1].quitar && !e9.dom[1].cancelar, e9);
+  w0 = (await nacWrites()).length;
+  await page.click('#btnSaveForm'); await page.waitForTimeout(800);
+  e9 = await edState();
+  w1 = (await nacWrites()).slice(w0);
+  let rows = await nacRows('1950');
+  check('lote existente con descripción → Cancelada: guarda sin error', e9.errHidden || !/Corrige antes/.test(e9.err), e9.err);
+  check('lote existente con descripción → PATCH estado=cancelada, sin DELETE ni POST', w1.some(w => w.method === 'PATCH' && w.body.estado === 'cancelada') && !w1.some(w => w.method === 'POST') && !(await allWrites()).some(w => w.method === 'DELETE'), w1);
+  check('BD de prueba: 1950 conserva sus 2 filas, Lote 2 cancelada', rows.length === 2 && rows[1].estado === 'cancelada' && rows[1].descripcion === 'Resto del embarque', rows);
+
+  await abrirEdicion('1953');
+  e9 = await edState();
+  check('1953 carga 2 lotes guardados (el segundo sin descripción)', e9.lotes.length === 2 && e9.lotes[1].descripcion === '' && e9.lotes.every(l => l.id), e9.lotes);
+  await page.selectOption('#nacEditor [data-nac-lote="1"] [data-nac-k="estado"]', 'cancelada'); await page.waitForTimeout(200);
+  await page.selectOption('#nacEditor [data-nac-lote="1"] [data-nac-k="estado"]', 'terminada'); await page.waitForTimeout(200);
+  await page.click('#btnSaveForm'); await page.waitForTimeout(600);
+  e9 = await edState();
+  check('lote existente sin descripción en Terminada: sigue exigiendo la descripción', !e9.errHidden && /Lote 2: la descripción es obligatoria/.test(e9.err), e9.err);
+  await page.selectOption('#nacEditor [data-nac-lote="1"] [data-nac-k="estado"]', 'cancelada'); await page.waitForTimeout(200);
+  e9 = await edState();
+  check('lote existente sin descripción en Cancelada: sin * en Descripción', e9.lotes[1].estado === 'cancelada' && !e9.dom[1].ast && !e9.dom[1].req, e9.dom[1]);
+  w0 = (await nacWrites()).length;
+  await page.click('#btnSaveForm'); await page.waitForTimeout(800);
+  e9 = await edState();
+  w1 = (await nacWrites()).slice(w0);
+  rows = await nacRows('1953');
+  check('lote existente sin descripción → Cancelada: guarda sin «descripción es obligatoria»', e9.errHidden || !/descripción es obligatoria/.test(e9.err), e9.err);
+  check('lote existente sin descripción → PATCH estado=cancelada, sin DELETE', w1.some(w => w.method === 'PATCH' && w.body.estado === 'cancelada') && !(await allWrites()).some(w => w.method === 'DELETE'), w1);
+  check('BD de prueba: 1953 conserva sus 2 filas, Lote 2 cancelada', rows.length === 2 && rows[1].estado === 'cancelada', rows);
+
+  // 9d. Validación unitaria: cancelado sin descripción y con fecha inválida no bloquea; en proceso sí
+  const c9u = await page.evaluate(() => ({
+    canc: nacValidar([{ orden: 3, descripcion: '', estado: 'cancelada', fecha_levante: 'invalida:xx' }], {}).errs,
+    proc: nacValidar([{ orden: 3, descripcion: '', estado: 'en_proceso' }], {}).errs,
+    term: nacValidar([{ orden: 3, descripcion: '', estado: 'terminada' }], {}).errs,
+  }));
+  check('validación: cancelado sin descripción y con fecha inválida → sin errores', c9u.canc.length === 0, c9u.canc);
+  check('validación: en proceso / terminada sin descripción → error', c9u.proc.length === 1 && c9u.term.length === 1, c9u);
+
+  // 9e. Primera separación sin lotes guardados: quitar todos los nuevos vuelve al estado inicial sin llamadas
+  await fetch(BASE + '__reset'); await page.reload({ waitUntil: 'networkidle' }); await page.waitForFunction(() => typeof S !== 'undefined' && S.todas && S.todas.length > 0);
+  await abrirEdicion('1950');
+  await page.click('#nacEditor [data-nac-add]'); await page.waitForTimeout(200);
+  await page.click('#nacEditor [data-nac-lote="1"] [data-nac-quitar]'); await page.waitForTimeout(200);
+  e9 = await edState();
+  check('primera separación: quitar Lote 2 deja Lote 1 (nuevo) con orden 1', e9.lotes.length === 1 && e9.lotes[0].orden === 1 && e9.dom[0].t === 'Lote 1 (nuevo)', e9);
+  await page.click('#nacEditor [data-nac-lote="0"] [data-nac-quitar]'); await page.waitForTimeout(200);
+  e9 = await edState();
+  const vacio = await page.evaluate(() => ({ btn: !!document.querySelector('#nacEditor [data-nac-add]'), txt: document.getElementById('nacEditor').textContent }));
+  check('quitar todos los nuevos sin lotes guardados: editor vuelve a «Sin nacionalizaciones parciales» y activo=false', e9.lotes.length === 0 && e9.activo === false && vacio.btn && /Sin nacionalizaciones parciales/.test(vacio.txt), { e9, vacio });
+  await page.click('#btnSaveForm'); await page.waitForTimeout(600);
+  check('guardar tras quitar todos: ninguna escritura de lotes ni DELETE', (await nacWrites()).length === 0 && !(await allWrites()).some(w => w.method === 'DELETE'), await allWrites());
+
   check('sin errores de JavaScript en la página', errs.length === 0, errs);
   await b.close();
   console.log('\nResultado: ' + ok + ' OK, ' + fail + ' fallas');
