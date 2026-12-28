@@ -45,7 +45,7 @@ ALLOWED = {
     "importaciones_nacionalizaciones": {"GET", "POST", "PATCH"},
 }
 # Columnas que se pueden escribir en importaciones_nacionalizaciones
-NAC_WRITABLE_COLS = {"importacion_id", "orden", "descripcion", "motivo_separacion", "referencia_aduana", "estado", "observaciones", "fecha_pago_impuestos", "fecha_pago_impuestos_fuente", "fecha_levante", "fecha_levante_fuente", "fecha_salida_puerto", "fecha_salida_puerto_fuente", "fecha_llegada_firplak", "fecha_llegada_firplak_fuente", "fecha_entrega_conteo", "fecha_entrega_conteo_fuente", "fecha_liquidacion", "fecha_liquidacion_fuente", "fecha_traslado", "fecha_traslado_fuente"}
+NAC_WRITABLE_COLS = {"importacion_id", "orden", "descripcion", "motivo_separacion", "referencia_aduana", "estado", "observaciones", "fecha_pago_impuestos", "fecha_pago_impuestos_fuente", "fecha_levante", "fecha_levante_fuente", "fecha_salida_puerto", "fecha_salida_puerto_fuente", "fecha_llegada_firplak", "fecha_llegada_firplak_fuente", "fecha_entrega_conteo", "fecha_entrega_conteo_fuente", "fecha_liquidacion", "fecha_liquidacion_fuente", "fecha_traslado", "fecha_traslado_fuente", "materiales"}
 # Columnas que se pueden escribir en importaciones (leadtime_real_dias es calculada: nunca se envía)
 WRITABLE_COLS = {
     "proveedor_id", "prioridad", "numero_po", "responsable_id", "fecha_envio_oc",

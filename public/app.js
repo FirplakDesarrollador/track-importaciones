@@ -620,6 +620,7 @@ function matRowHtml(x = {}) {
 function matSetEditor(list) {
   const box = $('in_materiales'); if (!box) return;
   box.querySelector('.mat-rows').innerHTML = (list || []).map(matRowHtml).join('');
+  if (typeof NAC_ED !== 'undefined' && NAC_ED.padre && S.editing === NAC_ED.padre) nacMatRefrescar();
 }
 function matReadEditor() {
   const rows = [...document.querySelectorAll('#in_materiales .mat-rows .mat-row')].map(el => {
@@ -1097,6 +1098,132 @@ function nacPrecargaInicial(padre) {
   NAC_FECHAS.forEach(k => { l1[k] = padre[k] || null; l1[k + '_fuente'] = padre[k] ? (padre[k + '_fuente'] || null) : null; });
   return [l1, { ...base(), orden: 2 }];
 }
+// ---- ítems por lote: se agrupan por código SAP + unidad, sin modificar las líneas de la PO
+const nacR = v => Math.round(Number(v) * 1000) / 1000;
+const nacTxt = v => v == null ? null : (String(v).trim() || null);
+const nacMatKey = m => JSON.stringify([nacTxt(m.codigo) || ('\u0000' + (nacTxt(m.descripcion) || '')), nacTxt(m.unidad) || '']);
+const nacMatNombre = m => (nacTxt(m.codigo) || nacTxt(m.descripcion) || 'Ítem sin código') + (nacTxt(m.unidad) ? ' (' + nacTxt(m.unidad) + ')' : '');
+const nacCantValida = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) > 0;
+function nacMatNorm(list) {
+  return (Array.isArray(list) ? list : []).filter(m => m && typeof m === 'object').map(m => ({
+    codigo: nacTxt(m.codigo), descripcion: nacTxt(m.descripcion),
+    cantidad: m.cantidad === null || m.cantidad === undefined || m.cantidad === '' ? null : Number(m.cantidad),
+    unidad: nacTxt(m.unidad)
+  }));
+}
+function nacAgruparMat(list) {
+  const g = new Map();
+  nacMatNorm(list).forEach(m => {
+    const k = nacMatKey(m);
+    if (!g.has(k)) g.set(k, { key: k, codigo: m.codigo, descripcion: m.descripcion, cantidad: 0, unidad: m.unidad });
+    const x = g.get(k);
+    if (!x.descripcion && m.descripcion) x.descripcion = m.descripcion;
+    if (nacCantValida(m.cantidad)) x.cantidad = nacR(x.cantidad + m.cantidad);
+  });
+  return [...g.values()];
+}
+function nacAsignado(l, k) {
+  return nacR(nacMatNorm(l && l.materiales).filter(m => nacMatKey(m) === k).reduce((t, m) => t + (nacCantValida(m.cantidad) ? m.cantidad : 0), 0));
+}
+function nacOtros(lotes, l, k) {
+  return nacR(nacActivos(lotes).filter(x => x !== l).reduce((t, x) => t + nacAsignado(x, k), 0));
+}
+function nacDisponible(lotes, l, g) {
+  return nacR(g.cantidad - nacOtros(lotes, l, g.key));
+}
+function nacValidarMat(lotes, padre) {
+  const errs = [];
+  const act = nacActivos(lotes);
+  const usados = new Map();
+  act.forEach(l => nacMatNorm(l.materiales).forEach(m => {
+    const k = nacMatKey(m);
+    if (!nacCantValida(m.cantidad)) errs.push('Lote ' + l.orden + ' · ' + nacMatNombre(m) + ': la cantidad debe ser mayor que 0.');
+    if (!usados.has(k)) usados.set(k, { m, total: 0 });
+    if (nacCantValida(m.cantidad)) usados.get(k).total = nacR(usados.get(k).total + m.cantidad);
+  }));
+  if (!padre || !('materiales' in padre)) return errs;
+  const po = new Map(nacAgruparMat(padre.materiales).map(g => [g.key, g]));
+  usados.forEach((u, k) => {
+    const g = po.get(k), total = g ? g.cantidad : 0;
+    if (u.total > total) {
+      const uTxt = u.m.unidad ? ' ' + u.m.unidad : '';
+      errs.push(nacMatNombre(u.m) + ': los lotes activos suman ' + fnum(u.total, 3) + uTxt + ' y la PO tiene ' + fnum(total, 3) + uTxt
+        + '. Exceso: ' + fnum(nacR(u.total - total), 3) + uTxt + '.' + (g ? '' : ' Este ítem no está en los materiales de la PO con esa unidad.'));
+    }
+  });
+  return errs;
+}
+function nacMatTabla(l) {
+  const ms = nacMatNorm(l.materiales);
+  if (!ms.length) return '<div class="nac-mat-vacio">Sin ítems registrados</div>';
+  return '<div class="nac-mat-scroll"><table class="mat-tbl nac-mat-tbl"><thead><tr><th>Código SAP</th><th>Descripción</th><th class="num">Cantidad</th><th>Unidad</th></tr></thead><tbody>'
+    + ms.map(m => '<tr><td class="mono">' + esc(m.codigo || '—') + '</td><td>' + esc(m.descripcion || '') + '</td><td class="num">' + fnum(m.cantidad, 3) + '</td><td>' + esc(m.unidad || '—') + '</td></tr>').join('')
+    + '</tbody></table></div>';
+}
+function nacMatFicha(l) {
+  return '<div class="nac-mat"><div class="nac-mat-h"><span class="nac-mat-t">Ítems de este lote</span></div>' + nacMatTabla(l) + '</div>';
+}
+function nacMatPOEditor() {
+  return $('in_materiales') && S.editing && NAC_ED.padre === S.editing ? (matReadEditor() || []) : matList(NAC_ED.padre);
+}
+const nacCantUnidad = (q, u) => fnum(q, 3) + (u ? ' ' + esc(u) : '');
+function nacMatEditor(l, i) {
+  if (l.estado === 'cancelada') {
+    return '<div class="nac-mat nac-mat-cancelado" data-nac-mat-box="' + i + '"><div class="nac-mat-h"><span class="nac-mat-t">Ítems de este lote</span><span class="nac-mat-vacio">Lote cancelado: no consume saldo</span></div>' + nacMatTabla(l) + '</div>';
+  }
+  const grupos = nacAgruparMat(nacMatPOEditor());
+  const sel = nacMatNorm(l.materiales);
+  // Conserva visibles los ítems que ya no están en la PO para que el usuario pueda quitarlos.
+  sel.forEach(m => { if (!grupos.some(g => g.key === nacMatKey(m))) grupos.push({ key: nacMatKey(m), codigo: m.codigo, descripcion: m.descripcion, cantidad: 0, unidad: m.unidad, fuera: true }); });
+  const haySaldo = grupos.some(g => !g.fuera && nacDisponible(NAC_ED.lotes, l, g) > 0);
+  let h = '<div class="nac-mat" data-nac-mat-box="' + i + '"><div class="nac-mat-h"><span class="nac-mat-t">Ítems de este lote</span>'
+    + (grupos.length ? '<button type="button" class="nac-mat-resto" data-nac-resto="' + i + '"' + (haySaldo ? '' : ' disabled') + '>Cargar saldo restante</button>' : '') + '</div>';
+  if (!grupos.length) return h + '<div class="nac-mat-vacio">Esta PO aún no tiene materiales cargados</div></div>';
+  h += '<div class="nac-mat-scroll"><table class="mat-tbl nac-mat-tbl"><thead><tr><th>Incluir</th><th>Código SAP</th><th>Descripción</th><th class="num">Total PO</th><th class="num">Saldo disponible</th><th class="num">Cantidad en este lote</th></tr></thead><tbody>';
+  grupos.forEach(g => {
+    const elegido = sel.some(m => nacMatKey(m) === g.key);
+    const item = sel.find(m => nacMatKey(m) === g.key);
+    const disp = nacDisponible(NAC_ED.lotes, l, g);
+    const cant = elegido ? nacAsignado(l, g.key) : 0;
+    const exceso = elegido && cant > disp;
+    const attrs = ' data-nac-i="' + i + '" data-nac-mk="' + esc(g.key) + '"';
+    h += '<tr class="' + (elegido ? 'nac-mat-sel ' : '') + (exceso ? 'nac-mat-exceso' : '') + '" data-nac-row="' + esc(g.key) + '">'
+      + '<td><input type="checkbox"' + attrs + ' data-nac-mat="sel" aria-label="Incluir ' + esc(nacMatNombre(g)) + '"' + (elegido ? ' checked' : '') + (!elegido && disp <= 0 ? ' disabled' : '') + '></td>'
+      + '<td class="mono">' + esc(g.codigo || '—') + '</td><td>' + esc(g.descripcion || '') + (g.fuera ? ' <span class="nac-mat-alerta">(no está en la PO)</span>' : '') + '</td>'
+      + '<td class="num">' + nacCantUnidad(g.cantidad, g.unidad) + '</td>'
+      + '<td class="num" data-nac-disp>' + nacCantUnidad(disp, g.unidad) + '</td>'
+      + '<td class="num"><input class="inp nac-mat-q" type="number" min="0" step="any"' + attrs + ' data-nac-mat="q" aria-label="Cantidad de ' + esc(nacMatNombre(g)) + '" value="' + (elegido && item.cantidad != null ? esc(item.cantidad) : '') + '"' + (elegido ? '' : ' disabled') + '></td></tr>';
+  });
+  return h + '</tbody></table></div><div class="nac-mat-vacio">Saldo disponible: total de la PO menos lo asignado a los demás lotes activos.</div></div>';
+}
+function nacMatRefrescar() {
+  const box = $('nacEditor'); if (!box || !NAC_ED.padre) return;
+  box.querySelectorAll('[data-nac-mat-box]').forEach(el => {
+    const i = Number(el.dataset.nacMatBox), l = NAC_ED.lotes[i];
+    if (l) el.outerHTML = nacMatEditor(l, i);
+  });
+}
+// Actualiza saldos sin reemplazar el input en el que se está escribiendo.
+function nacMatActualizarSaldos() {
+  const box = $('nacEditor'); if (!box) return;
+  const po = new Map(nacAgruparMat(nacMatPOEditor()).map(g => [g.key, g]));
+  box.querySelectorAll('[data-nac-mat-box]').forEach(el => {
+    const l = NAC_ED.lotes[Number(el.dataset.nacMatBox)]; if (!l || l.estado === 'cancelada') return;
+    let haySaldo = false;
+    el.querySelectorAll('[data-nac-row]').forEach(tr => {
+      const k = tr.dataset.nacRow, g = po.get(k) || { key: k, cantidad: 0, unidad: (nacMatNorm(l.materiales).find(m => nacMatKey(m) === k) || {}).unidad };
+      const disp = nacDisponible(NAC_ED.lotes, l, g);
+      const elegido = nacMatNorm(l.materiales).some(m => nacMatKey(m) === k);
+      const cell = tr.querySelector('[data-nac-disp]'); if (cell) cell.innerHTML = nacCantUnidad(disp, g.unidad);
+      const cb = tr.querySelector('[data-nac-mat="sel"]'); if (cb) cb.disabled = !elegido && disp <= 0;
+      tr.classList.toggle('nac-mat-exceso', elegido && nacAsignado(l, k) > disp);
+      if (po.has(k) && disp > 0) haySaldo = true;
+    });
+    const b = el.querySelector('[data-nac-resto]'); if (b) b.disabled = !haySaldo;
+  });
+}
+const nacItemDe = (g, cantidad) => ({ codigo: g.codigo, descripcion: g.descripcion, cantidad, unidad: g.unidad });
+
 function nacValidar(lotes, padre) {
   const errs = [], warns = [];
   (lotes || []).forEach(l => {
@@ -1107,6 +1234,7 @@ function nacValidar(lotes, padre) {
     if (l.estado !== 'cancelada' && l.fecha_llegada_firplak && padre && padre.fecha_envio_oc && l.fecha_llegada_firplak < padre.fecha_envio_oc)
       errs.push(n + ': la llegada a Firplak no puede ser anterior al envío de la OC (el leadtime quedaría negativo).');
   });
+  errs.push(...nacValidarMat(lotes, padre));
   return { errs, warns };
 }
 
@@ -1123,6 +1251,7 @@ function nacFichaHtml(r) {
     + ' · Ref. aduana / DIM: ' + (l.referencia_aduana ? '<b>' + esc(l.referencia_aduana) + '</b>' : '—') + '</div>'
     + '<div class="nac-fechas">' + NAC_FECHAS.map(k => '<div class="nac-f"><div class="nac-f-k">' + esc(FLD(k).label) + '</div><div class="nac-f-v' + (l[k] ? '' : ' sin') + '">' + (l[k] ? fdate(l[k]) : 'sin fecha') + '</div>'
       + (l[k] && l[k + '_fuente'] ? '<div class="nac-f-s">' + esc(fuenteTxt(l[k + '_fuente'])) + '</div>' : '') + '</div>').join('') + '</div>'
+    + nacMatFicha(l)
     + (l.observaciones ? '<div class="nac-obs">' + esc(l.observaciones) + '</div>' : '')
     + '</div>').join('');
   const nota = lotes.length
@@ -1156,7 +1285,13 @@ function nacEditorMontar() {
   NAC_ED.activo = false; NAC_ED.lotes = []; NAC_ED.padre = S.editing || null;
   if (!S.editing) { box.innerHTML = ''; box.classList.add('hidden'); return; }
   box.classList.remove('hidden');
-  NAC_ED.lotes = nacLista(S.editing).map(l => ({ ...l }));
+  NAC_ED.lotes = nacLista(S.editing).map(l => ({ ...l, materiales: nacMatNorm(l.materiales) }));
+  const pm = $('in_materiales');
+  if (pm && !pm._nacMat) {
+    pm._nacMat = true;
+    pm.addEventListener('input', nacMatRefrescar);
+    pm.addEventListener('change', nacMatRefrescar);
+  }
   NAC_ED.activo = NAC_ED.lotes.length > 0;
   nacEditorRender();
 }
@@ -1194,7 +1329,7 @@ function nacEditorRender() {
       + (!l.id ? '<button type="button" class="nac-quitar" data-nac-quitar="' + i + '" title="Descarta este lote nuevo, que aún no se ha guardado">Quitar lote</button>'
         : l.estado !== 'cancelada' ? '<button type="button" class="nac-cancel" data-nac-cancel="' + i + '">Cancelar lote</button>' : '') + '</div>'
       + '<div class="nac-grid">' + campo(l, i, 'descripcion', 'Descripción') + campo(l, i, 'motivo_separacion', 'Motivo de la separación') + campo(l, i, 'referencia_aduana', 'Referencia aduana / DIM') + campo(l, i, 'estado', 'Estado', 'estado')
-      + NAC_FECHAS.map(k => campo(l, i, k, FLD(k).label, 'date')).join('') + campo(l, i, 'observaciones', 'Observaciones', 'textarea') + '</div></div>').join('')
+      + NAC_FECHAS.map(k => campo(l, i, k, FLD(k).label, 'date')).join('') + campo(l, i, 'observaciones', 'Observaciones', 'textarea') + '</div>' + nacMatEditor(l, i) + '</div>').join('')
     + '<button type="button" class="nac-btn" data-nac-add>+ Agregar nacionalización parcial</button>';
 }
 // Lotes nuevos (!id): reasigna su «orden» después del mayor «orden» de los lotes ya guardados, en el orden en que aparecen, sin colisiones.
@@ -1215,6 +1350,20 @@ function nacQuitarNuevo(i) {
 }
 function nacEditorClick(e) {
   const t = e.target;
+  const resto = t.closest('[data-nac-resto]');
+  if (resto) {
+    const l = NAC_ED.lotes[Number(resto.dataset.nacResto)];
+    if (!l || l.estado === 'cancelada') return;
+    nacEditorLeer();
+    const grupos = nacAgruparMat(nacMatPOEditor());
+    const fuera = nacMatNorm(l.materiales).filter(m => !grupos.some(g => g.key === nacMatKey(m)));
+    const nuevos = [];
+    grupos.forEach(g => { const d = nacDisponible(NAC_ED.lotes, l, g); if (d > 0) nuevos.push(nacItemDe(g, d)); });
+    l.materiales = [...nuevos, ...fuera];
+    NAC_ED.activo = true;
+    nacMatRefrescar();
+    return;
+  }
   if (t.closest('[data-nac-add]')) { nacAgregar(); return; }
   const q = t.closest('[data-nac-quitar]');
   if (q) { nacQuitarNuevo(Number(q.dataset.nacQuitar)); return; }
@@ -1225,7 +1374,41 @@ function nacEditorClick(e) {
   }
 }
 function nacEditorInput(e) {
-  const el = e.target; if (!el.dataset || el.dataset.nacI === undefined) return;
+  const el = e.target;
+  if (el.dataset && el.dataset.nacMat) {
+    const l = NAC_ED.lotes[Number(el.dataset.nacI)];
+    if (!l || l.estado === 'cancelada') return;
+    const k = el.dataset.nacMk;
+    const ms = nacMatNorm(l.materiales);
+    if (el.dataset.nacMat === 'sel') {
+      if (e.type !== 'change') return;
+      if (el.checked) {
+        const g = nacAgruparMat(nacMatPOEditor()).find(x => x.key === k);
+        if (g && !ms.some(m => nacMatKey(m) === k)) {
+          const d = nacDisponible(NAC_ED.lotes, l, g);
+          ms.push(nacItemDe(g, d > 0 ? d : null));
+        }
+      } else {
+        for (let j = ms.length - 1; j >= 0; j--) if (nacMatKey(ms[j]) === k) ms.splice(j, 1);
+      }
+      l.materiales = ms; NAC_ED.activo = true;
+      const i = Number(el.dataset.nacI);
+      nacMatRefrescar();
+      const nuevo = [...$('nacEditor').querySelectorAll('[data-nac-mat="sel"]')].find(x => Number(x.dataset.nacI) === i && x.dataset.nacMk === k);
+      if (nuevo) nuevo.focus({ preventScroll: true });
+      return;
+    }
+    const idx = ms.findIndex(m => nacMatKey(m) === k);
+    if (idx >= 0) {
+      const raw = el.value.trim();
+      const restantes = ms.filter((m, j) => j === idx || nacMatKey(m) !== k);
+      restantes.find(m => nacMatKey(m) === k).cantidad = raw === '' ? null : Number(raw);
+      l.materiales = restantes; NAC_ED.activo = true;
+      nacMatActualizarSaldos();
+    }
+    return;
+  }
+  if (!el.dataset || el.dataset.nacI === undefined) return;
   const l = NAC_ED.lotes[Number(el.dataset.nacI)], k = el.dataset.nacK; if (!l) return;
   NAC_ED.activo = true;
   if (NAC_FECHAS.includes(k)) {
@@ -1256,10 +1439,21 @@ function nacEditorLeer() {
       }
     }
   });
+  box.querySelectorAll('[data-nac-mat="q"]').forEach(el => {
+    const l = NAC_ED.lotes[Number(el.dataset.nacI)];
+    if (!l || l.estado === 'cancelada' || el.disabled) return;
+    const ms = nacMatNorm(l.materiales), k = el.dataset.nacMk;
+    const matches = ms.filter(m => nacMatKey(m) === k);
+    if (matches.length === 1) {
+      const raw = el.value.trim();
+      matches[0].cantidad = raw === '' ? null : Number(raw);
+      l.materiales = ms;
+    }
+  });
   return NAC_ED.lotes;
 }
 function nacPayloadLote(l, importacionId) {
-  const b = { importacion_id: importacionId, orden: l.orden, descripcion: String(l.descripcion || '').trim(), motivo_separacion: l.motivo_separacion || null, referencia_aduana: l.referencia_aduana || null, estado: l.estado, observaciones: l.observaciones || null };
+  const b = { importacion_id: importacionId, orden: l.orden, descripcion: String(l.descripcion || '').trim(), motivo_separacion: l.motivo_separacion || null, referencia_aduana: l.referencia_aduana || null, estado: l.estado, observaciones: l.observaciones || null, materiales: nacMatNorm(l.materiales) };
   NAC_FECHAS.forEach(k => { const v = l[k] && !String(l[k]).startsWith('invalida:') ? l[k] : null; b[k] = v; b[k + '_fuente'] = v ? (l[k + '_fuente'] || null) : null; });
   return b;
 }
@@ -1267,7 +1461,19 @@ function nacPayloadLote(l, importacionId) {
 const nacNuevoCancelado = l => !l.id && l.estado === 'cancelada';
 async function nacGuardarLotes(importacionId) {
   const orig = nacLista(NAC_ED.padre);
-  for (const l of NAC_ED.lotes) {
+  // Primero los lotes que liberan cantidades (cancelaciones o reducciones), luego los que las consumen.
+  const prioridad = l => {
+    const o = l.id ? orig.find(x => x.id === l.id) : null;
+    if (!o) return 2;
+    if (l.estado === 'cancelada' && o.estado !== 'cancelada') return 0;
+    const antes = o.estado === 'cancelada' ? [] : nacAgruparMat(o.materiales);
+    const ahora = l.estado === 'cancelada' ? [] : nacAgruparMat(l.materiales);
+    const reduce = antes.some(g => (ahora.find(x => x.key === g.key)?.cantidad || 0) < g.cantidad);
+    const aumenta = ahora.some(g => g.cantidad > (antes.find(x => x.key === g.key)?.cantidad || 0));
+    return reduce && !aumenta ? 0 : aumenta ? 2 : 1;
+  };
+  const ordenGuardado = NAC_ED.lotes.map((l, i) => ({ l, i, p: prioridad(l) })).sort((a, b) => a.p - b.p || a.i - b.i).map(x => x.l);
+  for (const l of ordenGuardado) {
     if (nacNuevoCancelado(l)) continue;
     const o = l.id ? orig.find(x => x.id === l.id) : null;
     // Lote guardado cancelado con una fecha mal escrita: se conserva la fecha que ya tenía en BD (no se borra ni se envía un valor inválido).
@@ -1275,7 +1481,12 @@ async function nacGuardarLotes(importacionId) {
     const b = nacPayloadLote(l, importacionId);
     if (!l.id) { await api('importaciones_nacionalizaciones', { method: 'POST', body: b }); continue; }
     const patch = {};
-    Object.keys(b).forEach(k => { if (k !== 'importacion_id' && (!o || (o[k] ?? null) !== (b[k] ?? null))) patch[k] = b[k]; });
+    Object.keys(b).forEach(k => {
+      if (k === 'importacion_id') return;
+      if (k === 'materiales') {
+        if (!o || JSON.stringify(nacMatNorm(o.materiales)) !== JSON.stringify(b.materiales)) patch[k] = b[k];
+      } else if (!o || (o[k] ?? null) !== (b[k] ?? null)) patch[k] = b[k];
+    });
     if (Object.keys(patch).length) {
       const upd = await api('importaciones_nacionalizaciones?id=eq.' + encodeURIComponent(l.id), { method: 'PATCH', body: patch });
       if (Array.isArray(upd) && !upd.length) throw Object.assign(new Error('No se actualizó el Lote ' + l.orden + ' (¿permisos?).'), { status: 403 });
@@ -1655,7 +1866,7 @@ function buildForm() {
   $('btnPagoAdd').addEventListener('click', () => $('in_pagos').querySelector('.pago-rows').insertAdjacentHTML('beforeend', pagoRowHtml({})));
   $('in_pagos').addEventListener('click', e => { if (e.target.closest('.pago-del')) e.target.closest('.pago-row').remove(); });
   $('btnMatAdd').addEventListener('click', () => $('in_materiales').querySelector('.mat-rows').insertAdjacentHTML('beforeend', matRowHtml()));
-  $('in_materiales').addEventListener('click', e => { if (e.target.closest('.mat-del')) e.target.closest('.mat-row').remove(); });
+  $('in_materiales').addEventListener('click', e => { if (e.target.closest('.mat-del')) { e.target.closest('.mat-row').remove(); nacMatRefrescar(); } });
   ocInit();
   const note = $('provFallbackNote');
   note.classList.toggle('hidden', !S.provFallback);
@@ -1853,7 +2064,10 @@ async function saveForm() {
   errs.push(...fo.errs, ...fe.errs);
   const nacEditado = !!(S.editing && NAC_ED.activo && $('nacEditor'));
   const nacLotes = nacEditado ? nacEditorLeer() : [];
-  if (nacEditado) errs.push(...nacValidar(nacLotes, { ...S.editing, fecha_envio_oc: o.fecha_envio_oc }).errs);
+  const nacPadre = S.editing ? { ...S.editing, fecha_envio_oc: o.fecha_envio_oc, materiales: 'materiales' in o ? o.materiales : S.editing.materiales } : null;
+  if (nacEditado) errs.push(...nacValidar(nacLotes, nacPadre).errs);
+  else if (S.editing && nacLista(S.editing).length && 'materiales' in o && JSON.stringify(o.materiales ?? null) !== JSON.stringify(S.editing.materiales ?? null))
+    errs.push(...nacValidarMat(nacLista(S.editing), nacPadre));
   const box = $('formErrors');
   if (errs.length) { box.setAttribute('role', 'alert'); box.innerHTML = '<strong>Corrige antes de guardar:</strong><ul class="list-disc pl-5 mt-1">' + errs.map(e => `<li>${esc(e)}</li>`).join('') + '</ul>'; box.classList.remove('hidden'); return; }
   box.classList.add('hidden');
