@@ -1931,9 +1931,17 @@ function facturaOrigMontarForm(row) {
   ['fecha_envio_oc', 'fecha_bodega_origen'].forEach(k => { const el = $('in_' + k); if (el) { el.disabled = true; el.closest('div').classList.add('hidden'); } });
   const anclaF = $('in_fecha_envio_oc')?.closest('div');
   if (anclaF) anclaF.insertAdjacentHTML('beforebegin', `<div class="md:col-span-2 lg:col-span-4" id="fechasOrigForm"><div class="lbl">Fecha envío OC y fecha bodega origen por PO original</div>${fechasOrigEditorHtml(orig, 'form', row)}</div>`);
-  const pv = $('in_proveedor_id')?.closest('div'), g = gruposProveedor(orig);
-  if (pv && g.length > 1) pv.insertAdjacentHTML('beforeend', `<div class="text-xs text-slate-600 mt-1">PO consolidada de varios proveedores: ${esc(textoProveedores(g))}. El proveedor guardado en la fila es solo uno de ellos; en la lista y la ficha se muestran todos.</div>`);
+  const pv = $('in_proveedor_id')?.closest('div');
+  if (pv && esMultiProveedor(row)) {
+    // Consolidada de varios proveedores: se muestran todos en solo lectura; el proveedor guardado se conserva oculto.
+    const txt = `<div class="inp bg-slate-100 text-slate-700" id="provConsTexto" style="height:auto;min-height:40px;overflow-wrap:anywhere">${esc(proveedorTxt(row))}</div>`;
+    $('in_proveedor_id').outerHTML = `${txt}<input type="hidden" id="in_proveedor_id" name="proveedor_id" value="${esc(row.proveedor_id)}">`;
+    const lbl = pv.querySelector('label'); if (lbl) lbl.removeAttribute('for');
+    pv.insertAdjacentHTML('beforeend', '<div class="text-xs text-slate-600 mt-1">PO consolidada: los proveedores son de solo lectura.</div>');
+  }
 }
+// Consolidada cuyas PO originales tienen más de un proveedor.
+function esMultiProveedor(r) { return !!r && gruposProveedor(originalesDe(r)).length > 1; }
 function openForm(row) {
   S.editing = row || null;
   buildForm();
@@ -1942,7 +1950,7 @@ function openForm(row) {
     FIELDS.forEach(f => { const el = $('in_' + f.k); if (!el || f.t === 'computed') return; if (f.t === 'materiales') { matSetEditor(matList(row)); return; } if (f.t === 'pagos') { pagosSetEditor(pagosReg(row)); return; } const v = row[f.k]; el.value = v === null || v === undefined ? '' : f.t === 'date' ? fdate(v) : String(v); });
     $('in_leadtime_real_dias').textContent = row.leadtime_real_dias == null ? 'Se calcula solo: llegada a Firplak − envío OC' : `${row.leadtime_real_dias} días (calculado)`;
     $('formTitle').textContent = `Editar PO ${row.numero_po}`;
-    $('formSubtitle').textContent = `${row.proveedor} · solo se guardan los campos que cambies.`;
+    $('formSubtitle').textContent = `${esMultiProveedor(row) ? proveedorTxt(row) : row.proveedor} · solo se guardan los campos que cambies.`;
     $('btnSaveLabel').textContent = 'Guardar cambios'; $('navFormLabel').textContent = 'Editar PO';
     facturaOrigMontarForm(row);
   } else {
@@ -1959,7 +1967,9 @@ function openForm(row) {
 function readForm() {
   const o = {};
   WRITABLE.forEach(k => {
-    const f = FIELDS.find(x => x.k === k), el = $('in_' + k); let v = el.value;
+    const f = FIELDS.find(x => x.k === k);
+    if (k === 'proveedor_id' && S.editing && esMultiProveedor(S.editing)) { o[k] = S.editing.proveedor_id ?? null; return; }
+    const el = $('in_' + k); let v = el.value;
     if (f.t === 'materiales') { o[k] = matReadEditor(); return; }
     if (f.t === 'pagos') { o[k] = pagosReadEditor(); return; }
     if (f.t === 'bool') v = v === 'true';
@@ -2046,6 +2056,7 @@ function buildPayload(o, original) {
   WRITABLE.forEach(k => {
     const a = (k === 'pagos' ? pagosReg(original) : original[k]) ?? null, b = o[k] ?? null;
     const same = k === 'pagos' ? JSON.stringify(pagosNorm(a)) === JSON.stringify(pagosNorm(b)) : k === 'materiales' ? JSON.stringify(a) === JSON.stringify(b) : (typeof b === 'number' && a !== null) ? Number(a) === b : String(a) === String(b);
+    if (k === 'proveedor_id' && esMultiProveedor(original)) return;   // nunca se reescribe el proveedor de una consolidada de varios proveedores
     if (!same) body[k] = b;
   });
   CON_FUENTE.forEach(k => { if (k in body) body[k + '_fuente'] = body[k] ? 'manual' : null; });
