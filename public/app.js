@@ -1521,7 +1521,7 @@ async function loadAll() {
     const nacPorImp = new Map();
     (Array.isArray(nacs) ? nacs : []).forEach(l => { if (!nacPorImp.has(l.importacion_id)) nacPorImp.set(l.importacion_id, []); nacPorImp.get(l.importacion_id).push(l); });
     // Las originales ya consolidadas (consolidada_con = «Consolidada en N») no se borran: salen de la lista activa y de las cifras. S.todas las conserva.
-    S.todas = (rows || []).map(r => ({ ...r, _estado: estadoPor(r), _venc: vencidaPor(r), _est: evaluarEstancamiento(r), _cons: esConsolidada(r) }));
+    S.todas = (rows || []).map(r => ({ ...r, _estado: estadoPor(r), _venc: vencidaPor(r), _est: evaluarEstancamiento(r), _cons: esConsolidada(r) || esDesconsolidada(r) }));
     S.todas.forEach(r => { r._eta = etaCalcDe(r); });
     S.todas.forEach(r => { r._nacionalizaciones = (nacPorImp.get(r.id) || []).sort((a, b) => (a.orden || 0) - (b.orden || 0)); nacAplicar(r); });
     S.todas.forEach(r => { if (!r._nac) r._venc = vencidaPor(r); r._pago = pagoAlertas(r); r._factura = facturaAlerta(r); });
@@ -1685,6 +1685,7 @@ function renderDetail() {
   renderStepper(r); renderPagos(r); renderHistorial(r);
   renderFichaNueva(r);
   nacMontarFicha(r);
+  desconsBoton(r);
   $('dMeta').textContent = `Creada: ${r.created_at ? new Date(r.created_at).toLocaleString('es-CO', { timeZone: 'America/Bogota' }) : '—'} · Última edición: ${r.updated_at ? new Date(r.updated_at).toLocaleString('es-CO', { timeZone: 'America/Bogota' }) : '—'} (hora Bogotá)`;
   icons();
 }
@@ -2734,6 +2735,121 @@ function renderKpi() {
   icons();
 }
 
+
+// ------------------------------------------------------------------ desconsolidar (Catalina, 30/12/2026)
+// Deshace una consolidación sin borrar nada: cada PO original recupera su consolidada_con anterior y vuelve a la lista activa.
+// La fila consolidada se oculta marcándola «Desconsolidada» en consolidada_con (como las originales ocultas); sus demás datos no se tocan.
+const DESCONS_PREF = 'Desconsolidada';
+const esDesconsolidada = r => String(r?.consolidada_con || '').trim().toLowerCase().startsWith(DESCONS_PREF.toLowerCase());
+// «Consolidada en N | antes: X» → X; sin « | antes: » → null.
+function consolidadaConAnterior(cc) {
+  const s = String(cc || ''), marca = ' | antes: ', i = s.indexOf(marca);
+  return i >= 0 ? s.slice(i + marca.length) : null;
+}
+const DESCONS_IGNORAR = new Set(['id', 'created_at', 'updated_at', 'consolidada_con', 'numero_po', 'leadtime_real_dias', 'proveedor_id', 'proveedor', 'pais',
+  'estado_eta', 'prioridad', 'responsable_id', 'responsable', 'eta_estimada_fpk', 'llego_a_tiempo', 'dias_vs_eta_oc']);
+function desconsVacio(v) { return v === null || v === undefined || v === '' || v === false || (Array.isArray(v) && !v.length); }
+function desconsNorm(k, v) {
+  if (k === 'pagos' && Array.isArray(v)) return JSON.stringify(v.map(p => { const { po, ...resto } = p || {}; return JSON.stringify(Object.keys(resto).sort().map(x => [x, resto[x]])); }).sort());
+  if (k === 'materiales' && Array.isArray(v)) return JSON.stringify(v.map(m => JSON.stringify([m.codigo, m.descripcion, Number(m.cantidad), m.unidad || null])).sort());
+  if (typeof v === 'number' || (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v))) return String(Number(v));
+  return JSON.stringify(v ?? null);
+}
+function desconsTexto(k, v) {
+  const f = FIELDS.find(x => x.k === k);
+  if (k === 'pagos') return pagosReg({ pagos: v }).map(p => [p.po ? 'PO ' + p.po : '', p.concepto || '', p.fecha ? fdate(p.fecha) : '', p.valor != null ? (p.unidad === '%' ? fnum(p.valor) + ' %' : 'USD ' + fnum(p.valor)) : '', p.nota || ''].filter(Boolean).join(' ')).join('; ');
+  if (k === 'materiales') return v.length + ' línea' + (v.length === 1 ? '' : 's') + ': ' + v.map(m => (m.codigo || '') + ' × ' + fnum(m.cantidad, 3)).join(', ');
+  if (f && f.t === 'date') return fdate(v);
+  if (typeof v === 'boolean') return v ? 'Sí' : 'No';
+  if (f && f.t === 'number') return fnum(v, 3);
+  if (typeof v === 'object') return JSON.stringify(v);
+  return String(v);
+}
+// Datos de la fila consolidada que ninguna original tiene igual: solo existen en la consolidada, o son distintos (sumas, uniones, cambios posteriores).
+function desconsDatosSoloConsol(c, orig) {
+  const out = [];
+  Object.keys(c).forEach(k => {
+    if (DESCONS_IGNORAR.has(k) || k.startsWith('_') || k.endsWith('_fuente')) return;
+    const v = c[k]; if (desconsVacio(v)) return;
+    const vals = orig.map(o => o[k]);
+    if (vals.some(x => !desconsVacio(x) && desconsNorm(k, x) === desconsNorm(k, v))) return;
+    const f = FIELDS.find(x => x.k === k);
+    out.push({ k, label: f ? f.label : k, valor: desconsTexto(k, v), solo: vals.every(desconsVacio) });
+  });
+  return out;
+}
+function desconsPlan(c) {
+  const orig = originalesDe(c);
+  const lotes = nacLista(c);
+  const bloqueos = [];
+  if (!orig.length) bloqueos.push('Esta PO no tiene PO originales vinculadas.');
+  if (lotes.length) bloqueos.push('La PO consolidada tiene ' + lotes.length + ' lote' + (lotes.length === 1 ? '' : 's') + ' de nacionalización parcial. No se puede desconsolidar sin perder ese seguimiento.');
+  if (esDesconsolidada(c)) bloqueos.push('Esta fila ya fue desconsolidada.');
+  return {
+    c, orig, bloqueos,
+    originales: orig.map(o => ({ id: o.id, numero_po: o.numero_po, antes: o.consolidada_con, despues: consolidadaConAnterior(o.consolidada_con) })),
+    datos: desconsDatosSoloConsol(c, orig),
+    marca: DESCONS_PREF + (c.consolidada_con ? ' | antes: ' + c.consolidada_con : ''),
+  };
+}
+function desconsBoton(r) {
+  const b = $('btnDescons'); if (!b) return;
+  b.classList.toggle('hidden', !(r && !esDesconsolidada(r) && originalesDe(r).length));
+}
+function desconsAbrir() {
+  const c = S.current; if (!c) return;
+  const p = desconsPlan(c); S.descons = p;
+  $('desconsTitle').textContent = 'Desconsolidar PO ' + c.numero_po;
+  const filas = p.originales.map(o => '<tr><td class="mono">' + esc(o.numero_po) + '</td><td class="text-xs">' + esc(o.antes || '—') + '</td><td class="text-xs">' + esc(o.despues === null ? '(vacío)' : o.despues) + '</td></tr>').join('');
+  const datos = p.datos.length
+    ? '<ul class="list-disc pl-5 space-y-1">' + p.datos.map(d => '<li><b>' + esc(d.label) + ':</b> <span class="whitespace-pre-line">' + esc(d.valor) + '</span> <span class="text-xs text-slate-500">(' + (d.solo ? 'solo en la consolidada' : 'distinto de las originales') + ')</span></li>').join('') + '</ul>'
+    : '<p>No hay datos que existan solo en la fila consolidada.</p>';
+  $('desconsBody').innerHTML = p.bloqueos.length
+    ? '<div class="cons-err">✖ No se puede desconsolidar:</div><ul class="list-disc pl-5">' + p.bloqueos.map(b => '<li>' + esc(b) + '</li>').join('') + '</ul>'
+    : '<p>Vas a deshacer la consolidación <b>' + esc(c.numero_po) + '</b>.</p>'
+      + '<div><div class="cons-h">PO originales que vuelven a la lista activa</div>'
+      + '<table class="mat-tbl"><thead><tr><th># PO</th><th>Consolidada con (ahora)</th><th>Consolidada con (después)</th></tr></thead><tbody>' + filas + '</tbody></table>'
+      + '<p class="text-xs text-slate-600 mt-1">A cada original solo se le cambia «Consolidada con»: si la marca guardaba « | antes: …», se restaura ese texto; si no, queda vacío. Sus demás datos, materiales, facturas y pagos no cambian.</p></div>'
+      + '<div><div class="cons-h">Fila consolidada</div>'
+      + '<p>La fila <b>' + esc(c.numero_po) + '</b> no se borra: queda oculta, igual que las PO ya consolidadas, y se puede ver marcando «Mostrar POs ya consolidadas (ocultas)». Sus datos se conservan y la operación se puede revertir.</p></div>'
+      + '<div><div class="cons-h">Datos que están solo en la fila consolidada o son distintos de las originales</div>' + datos
+      + '<p class="text-xs text-slate-600 mt-1">Estos datos quedan guardados en la fila consolidada oculta, pero no pasan a las originales.</p></div>'
+      + '<div id="desconsErr"></div>';
+  $('desconsOk').classList.toggle('hidden', !!p.bloqueos.length);
+  openModal($('modalDescons'), null, $('desconsCancel'));
+}
+async function desconsConfirmar() {
+  const p = S.descons; if (!p || p.bloqueos.length) return;
+  if (S.testMode) { toast('Copia de prueba: no se guarda nada.', false); return; }
+  const btn = $('desconsOk'); btn.disabled = true; btn.classList.add('opacity-60');
+  const hechos = [];
+  const patch = async (id, cc) => {
+    const upd = await api('importaciones?id=eq.' + encodeURIComponent(id), { method: 'PATCH', body: { consolidada_con: cc, updated_at: new Date().toISOString() } });
+    if (Array.isArray(upd) && !upd.length) throw Object.assign(new Error('No se actualizó ninguna fila (¿permisos?).'), { status: 403 });
+  };
+  try {
+    await loadAll();
+    const cambio = [p.c, ...p.orig].filter(r => { const a = S.todas.find(x => x.id === r.id); return !a || (a.consolidada_con ?? null) !== (r.consolidada_con ?? null); });
+    if (cambio.length) throw new Error('Alguien cambió «Consolidada con» de ' + cambio.map(r => r.numero_po).join(', ') + '. Actualiza la lista y vuelve a intentarlo.');
+    const actual = S.todas.find(x => x.id === p.c.id);
+    if (actual && nacLista(actual).length) throw new Error('La PO consolidada tiene lotes de nacionalización parcial. No se desconsolidó.');
+    for (const o of p.originales) { await patch(o.id, o.despues); hechos.push(o); }
+    await patch(p.c.id, p.marca);
+    closeModal();
+    S.descons = null;
+    await loadAll();
+    showTab('list'); renderList();
+    toast('PO ' + p.c.numero_po + ' desconsolidada. Volvieron a la lista: ' + p.originales.map(o => o.numero_po).join(', ') + '.');
+  } catch (e) {
+    let extra = '';
+    for (const o of hechos.reverse()) { try { await patch(o.id, o.antes ?? null); } catch { extra += ' No se pudo restaurar la marca de la PO ' + o.numero_po + '.'; } }
+    const box = $('desconsErr');
+    if (box) box.innerHTML = '<div class="cons-err mt-2">✖ No se pudo desconsolidar: ' + esc(friendlyError(e)) + esc(extra) + '</div>';
+    else toast('No se pudo desconsolidar: ' + friendlyError(e), false);
+    await loadAll();
+  } finally { btn.disabled = false; btn.classList.remove('opacity-60'); }
+}
+
 // ------------------------------------------------------------------ navegación
 function showTab(t) {
   S.tab = t;
@@ -2766,6 +2882,9 @@ document.addEventListener('DOMContentLoaded', () => {
   $('dSecciones').addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-fact-guardar]'); if (b) facturaOrigGuardarFicha(b); });
   $('dSecciones').addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-fechas-guardar]'); if (b) fechasOrigGuardarFicha(b); });
   $('btnSplitPo').addEventListener('click', openSplit);
+  $('btnDescons').addEventListener('click', desconsAbrir);
+  $('desconsCancel').addEventListener('click', closeModal);
+  $('desconsOk').addEventListener('click', desconsConfirmar);
   $('btnSaveForm').addEventListener('click', saveForm);
   // ETA Firplak: siempre calculada; se recalcula al cambiar cualquier fecha base, el tipo de carga o el proveedor
   const etaEv = e => {

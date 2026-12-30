@@ -205,6 +205,9 @@
                         <button id="btnSplitPo" type="button" class="btn-split" title="Crear un envío parcial de esta PO">
                             <i data-lucide="split" class="w-4 h-4" aria-hidden="true"></i> Dividir en parcial
                         </button>
+                        <button id="btnDescons" type="button" class="hidden px-4 py-2.5 bg-white border border-amber-400 text-amber-800 hover:bg-amber-50 rounded-xl text-sm font-bold shadow-sm flex items-center gap-2" title="Deshacer la consolidación: las PO originales vuelven a la lista activa">
+                            <i data-lucide="unlink" class="w-4 h-4" aria-hidden="true"></i> Desconsolidar
+                        </button>
                         <button id="btnEditPo" type="button" class="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-bold shadow-sm flex items-center gap-2">
                             <i data-lucide="pencil" class="w-4 h-4" aria-hidden="true"></i> Editar PO
                         </button>
@@ -293,6 +296,19 @@
         <div class="px-5 py-4 bg-slate-50 flex justify-end gap-3">
             <button id="consCancel" type="button" class="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-200 rounded-xl">Cerrar</button>
             <button id="consOk" type="button" class="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-bold shadow-sm" disabled>Confirmar consolidación</button>
+        </div>
+    </div>
+</div>
+
+<div id="modalDescons" role="dialog" aria-modal="true" aria-labelledby="desconsTitle" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-3xl w-full overflow-hidden">
+        <div class="px-5 py-4 border-b border-slate-100 flex items-center gap-2 bg-slate-50">
+            <h3 class="font-bold text-base text-slate-900" id="desconsTitle">Desconsolidar</h3>
+        </div>
+        <div class="p-5 text-sm text-slate-700 space-y-4 split-body" id="desconsBody"></div>
+        <div class="px-5 py-4 bg-slate-50 flex justify-end gap-3">
+            <button id="desconsCancel" type="button" class="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-200 rounded-xl">Cancelar</button>
+            <button id="desconsOk" type="button" class="px-4 py-2.5 bg-amber-700 hover:bg-amber-800 text-white rounded-xl text-sm font-bold shadow-sm">Confirmar desconsolidación</button>
         </div>
     </div>
 </div>
