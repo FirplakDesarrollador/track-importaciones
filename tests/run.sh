@@ -13,3 +13,5 @@ BASE="http://127.0.0.1:$PORT/" node pagos_parciales_y_100.test.js
 BASE="http://127.0.0.1:$PORT/" node consolidacion_canada_air.test.js
 BASE="http://127.0.0.1:$PORT/" node nacionalizaciones_parciales.test.js
 BASE="http://127.0.0.1:$PORT/" node lotes_materiales.test.js
+
+BASE="http://127.0.0.1:$PORT/" node fecha_vaciado.test.js

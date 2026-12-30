@@ -34,6 +34,7 @@ const FIELDS = [
   { k: 'fecha_embarque', sp: 'Fecha_Embarque', label: 'Fecha embarque', t: 'date', sec: 'hitos', hito: 'Embarque' },
   { k: 'eta_puerto', sp: 'ETA_Puerto', label: 'ETA puerto (naviera / Magnum)', t: 'date', sec: 'hitos' },
   { k: 'fecha_llegada_puerto', sp: 'Fecha_Llegada_Puerto', label: 'Fecha llegada a puerto', t: 'date', sec: 'hitos', hito: 'Llegada a puerto' },
+  { k: 'fecha_vaciado', sp: 'Fecha_Vaciado', label: 'Fecha de vaciado / desconsolidación', t: 'date', sec: 'hitos', hito: 'Vaciado / desconsolidación' },
   { k: 'fecha_pago_impuestos', sp: 'Fecha_Pago_Impuestos', label: 'Fecha pago de impuestos', t: 'date', sec: 'hitos', hito: 'Pago de impuestos' },
   { k: 'fecha_levante', sp: 'Fecha_Levante', label: 'Fecha levante', t: 'date', sec: 'hitos', hito: 'Levante' },
   { k: 'fecha_salida_puerto', sp: 'Fecha_Salida_Puerto', label: 'Fecha salida de puerto', t: 'date', sec: 'hitos', hito: 'Salida de puerto' },
@@ -123,8 +124,8 @@ function renderFichaNueva(r) {
     seccionHtml('materiales', 'Materiales', mats.length ? matTable(r) : '<p class="text-sm text-slate-600">Sin materiales registrados.</p>', D_OPEN.materiales ?? false, mats.length ? `<span class="d-count">${mats.length} línea${mats.length > 1 ? 's' : ''}</span>` : ''),
     seccionHtml('pagos', 'Pagos y alertas de pago', pagoHtml, D_OPEN.pagos ?? false, `<span class="d-count">${pagosReg(r).length} pago${pagosReg(r).length !== 1 ? 's' : ''}</span>`),
     seccionHtml('factura', 'Factura', (originalesDe(r).length ? facturaOrigEditorHtml(originalesDe(r), 'ficha') : grupoCampos(['factura_radicada', 'factura_radicada_fecha'], r)) + `<div id="slot_factura"></div>`, D_OPEN.factura ?? false),
-    seccionHtml('logistica', 'Logística / aduana', (originalesDe(r).length ? fechasOrigEditorHtml(originalesDe(r), 'ficha', r) : '') + `<div class="flex items-start justify-between mb-3 gap-3"><div><div class="text-sm font-bold text-slate-900">Línea de tiempo de la importación (10 hitos)</div><div class="text-xs text-slate-500">Desde bodega en origen hasta traslado. Entre hitos se muestran los días transcurridos.</div></div><div id="slot_lead" class="text-right"></div></div><div id="slot_stepper"></div><div id="slot_stepperWarn"></div>
-        <div class="mt-4">${grupoCampos(['fecha_envio_oc', 'fecha_bodega_origen', 'fecha_estimada_salida', 'fecha_embarque', 'eta_puerto', 'fecha_llegada_puerto', 'fecha_pago_impuestos', 'fecha_levante', 'fecha_salida_puerto', 'fecha_llegada_firplak', 'fecha_entrega_conteo', 'fecha_liquidacion', 'fecha_traslado', 'embarcador', 'cant_bultos', 'eta_segun_oc', 'eta_estimada_fpk', 'leadtime_real_dias', 'consolidada_con', 'prioridad', 'estado_eta', 'proveedor_id', 'numero_po'], r)}</div>`, D_OPEN.logistica ?? false),
+    seccionHtml('logistica', 'Logística / aduana', (originalesDe(r).length ? fechasOrigEditorHtml(originalesDe(r), 'ficha', r) : '') + `<div class="flex items-start justify-between mb-3 gap-3"><div><div class="text-sm font-bold text-slate-900">Línea de tiempo de la importación (11 hitos)</div><div class="text-xs text-slate-500">Desde bodega en origen hasta traslado. Entre hitos se muestran los días transcurridos.</div></div><div id="slot_lead" class="text-right"></div></div><div id="slot_stepper"></div><div id="slot_stepperWarn"></div>
+        <div class="mt-4">${grupoCampos(['fecha_envio_oc', 'fecha_bodega_origen', 'fecha_estimada_salida', 'fecha_embarque', 'eta_puerto', 'fecha_llegada_puerto', 'fecha_vaciado', 'fecha_pago_impuestos', 'fecha_levante', 'fecha_salida_puerto', 'fecha_llegada_firplak', 'fecha_entrega_conteo', 'fecha_liquidacion', 'fecha_traslado', 'embarcador', 'cant_bultos', 'eta_segun_oc', 'eta_estimada_fpk', 'leadtime_real_dias', 'consolidada_con', 'prioridad', 'estado_eta', 'proveedor_id', 'numero_po'], r)}</div>`, D_OPEN.logistica ?? false),
     seccionHtml('peso', 'Peso / volumen', grupoCampos(['peso_kg', 'volumen_m3'], r), D_OPEN.peso ?? false),
     seccionHtml('obs', 'Observaciones', grupoCampos(['observaciones'], r), D_OPEN.obs ?? false),
     seccionHtml('historial', 'Historial', '<div id="slot_hist"></div>', D_OPEN.historial ?? false),
@@ -473,7 +474,7 @@ function estadoPor(r) {
   switch (k) {
     case null: case 'fecha_bodega_origen': return 'En producción';
     case 'fecha_embarque': case 'fecha_salida_puerto': return 'En tránsito';
-    case 'fecha_llegada_puerto': case 'fecha_pago_impuestos': case 'fecha_levante': return 'En aduana';
+    case 'fecha_llegada_puerto': case 'fecha_vaciado': case 'fecha_pago_impuestos': case 'fecha_levante': return 'En aduana';
     case 'fecha_llegada_firplak': return 'En conteo';
     case 'fecha_entrega_conteo': return 'En liquidación';
     case 'fecha_liquidacion': return 'En liquidación';
@@ -559,7 +560,13 @@ const etaRef = r => (r._eta ? r._eta.fecha : etaCalcDe(r).fecha) || r.eta_segun_
 const vencidaPor = r => !CERRADOS.includes(estadoPor(r)) && !r.fecha_llegada_firplak && !!etaRef(r) && etaRef(r) < todayBog();
 function evaluarEstancamiento(r) {
   if (CERRADOS.includes(estadoPor(r))) return { nivel: 'cerrada' };
-  const u = ultimoHito(r), desde = u ? u.fecha : r.fecha_envio_oc, sig = u ? HITOS[u.i + 1] : HITOS[0];
+  const u = ultimoHito(r), sig = u ? HITOS[u.i + 1] : HITOS[0];
+  if (u && u.h.k === 'fecha_vaciado') {
+    // El vaciado es informativo: la alerta sigue contando desde el hito anterior (normalmente llegada a puerto → pago de impuestos, 19 días).
+    const previo = evaluarEstancamiento({ ...r, fecha_vaciado: null });
+    return { ...previo, sig, u };
+  }
+  const desde = u ? u.fecha : r.fecha_envio_oc;
   if (!desde) return { nivel: 'sin_fecha', sig, u };
   const dias = ddiff(todayBog(), desde);
   let umbral = UMBRALES_ESTANCAMIENTO.diasPorTramo[u ? u.h.k : 'envio_oc'];
@@ -1681,6 +1688,28 @@ function renderDetail() {
   $('dMeta').textContent = `Creada: ${r.created_at ? new Date(r.created_at).toLocaleString('es-CO', { timeZone: 'America/Bogota' }) : '—'} · Última edición: ${r.updated_at ? new Date(r.updated_at).toLocaleString('es-CO', { timeZone: 'America/Bogota' }) : '—'} (hora Bogotá)`;
   icons();
 }
+// Tiempos del vaciado: una sola fecha por importación. En nacionalizaciones parciales, vaciado → pago se mide por cada lote activo.
+function tiemposVaciado(r, lotes) {
+  const v = r.fecha_vaciado || null;
+  const valid = x => !!x && !String(x).startsWith('invalida:');
+  const activos = nacActivos(lotes);
+  const item = (lote, pago) => {
+    const p = valid(pago) ? pago : null;
+    return { lote, pago: p, dias: valid(v) && p ? ddiff(p, v) : null };
+  };
+  const pagos = activos.length ? activos.map(l => item(l.orden, l.fecha_pago_impuestos)) : [item(null, r.fecha_pago_impuestos)];
+  return { llegada: valid(v) && valid(r.fecha_llegada_puerto) ? ddiff(v, r.fecha_llegada_puerto) : null, pagos, porLotes: activos.length > 0 };
+}
+function avisosVaciadoLotes(obj, lotes) {
+  const w = [], v = obj && obj.fecha_vaciado;
+  if (!v || String(v).startsWith('invalida:')) return w;
+  nacActivos(lotes).forEach(l => {
+    const p = l.fecha_pago_impuestos;
+    if (p && !String(p).startsWith('invalida:') && p < v)
+      w.push('«Pago de impuestos» del lote ' + l.orden + ' (' + fdate(p) + ') es anterior a «Vaciado / desconsolidación» (' + fdate(v) + ').');
+  });
+  return w;
+}
 function orderWarnings(obj) {
   const w = []; let prev = null;
   HITOS.forEach(h => {
@@ -1717,8 +1746,16 @@ function renderStepper(r) {
         : `<span class="text-slate-600 italic">${isNext ? 'Por registrar' : 'En espera'}</span>`}
       </div></div>`;
   }).join('');
+  let tiempos = '';
+  if (r.fecha_vaciado) {
+    const t = tiemposVaciado(r, nacLista(r));
+    const ds = d => d === null ? '<span class="text-slate-500">sin dato</span>' : '<b class="' + (d < 0 ? 'text-rose-600' : 'text-slate-800') + '">' + d + ' d</b>';
+    const pagos = t.pagos.map(p => (p.lote !== null ? 'Lote ' + esc(p.lote) + ': ' : '') + ds(p.dias) + (p.lote !== null && p.pago ? ' (' + fdate(p.pago) + ')' : '')).join(' · ');
+    tiempos = '<div id="tiemposVaciado" class="mt-3 p-3 rounded-xl border text-xs text-slate-600" style="display:flex;flex-wrap:wrap;gap:8px 24px;border-color:#e2e8f0;background:#f8fafc"><div>Llegada a puerto → vaciado: ' + ds(t.llegada) + '</div><div>Vaciado → pago de impuestos: ' + pagos + '</div></div>';
+  }
   $('stepper').innerHTML = `<div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 stepper-10 gap-3">${cards}</div>`;
-  const w = orderWarnings(r);
+  $('stepper').insertAdjacentHTML('beforeend', tiempos);
+  const w = [...orderWarnings(r), ...avisosVaciadoLotes(r, nacLista(r))];
   $('stepperWarn').classList.toggle('hidden', !w.length);
   $('stepperWarn').innerHTML = w.length ? '<strong>Fechas fuera de orden:</strong> ' + w.map(esc).join(' ') : '';
 }
@@ -2075,6 +2112,7 @@ async function saveForm() {
   errs.push(...fo.errs, ...fe.errs);
   const nacEditado = !!(S.editing && NAC_ED.activo && $('nacEditor'));
   const nacLotes = nacEditado ? nacEditorLeer() : [];
+  if (S.editing) warns.push(...avisosVaciadoLotes(o, nacEditado ? nacLotes : nacLista(S.editing)));
   const nacPadre = S.editing ? { ...S.editing, fecha_envio_oc: o.fecha_envio_oc, materiales: 'materiales' in o ? o.materiales : S.editing.materiales } : null;
   if (nacEditado) errs.push(...nacValidar(nacLotes, nacPadre).errs);
   else if (S.editing && nacLista(S.editing).length && 'materiales' in o && JSON.stringify(o.materiales ?? null) !== JSON.stringify(S.editing.materiales ?? null))
@@ -2670,6 +2708,21 @@ function renderKpi() {
     card('Tiempo total promedio', all.ltAvg === null ? '—' : fnum(all.ltAvg, 1) + ' d', `Envío OC → llegada Firplak (${all.lt ? all.lt.length : 0} PO)`, 'text-blue-700', 'timer') +
     card('PO activas', act.length, 'En producción, tránsito, aduana, conteo o liquidación', 'text-slate-800', 'package') +
     card('PO vencidas', venc.length, 'Activas con ETA (FPK u OC) ya pasada', 'text-rose-700', 'alert-circle');
+  // KPI de vaciado: días calendario; solo pares con ambas fechas. Con lotes, vaciado → pago se cuenta por lote activo.
+  {
+    const a = [], b = []; let nPo = 0, nLotes = 0;
+    R.forEach(r => {
+      const t = tiemposVaciado(r, nacLista(r));
+      if (t.llegada !== null) a.push(t.llegada);
+      t.pagos.forEach(p => { if (p.dias !== null) { b.push(p.dias); if (p.lote !== null) nLotes++; else nPo++; } });
+    });
+    const prom = x => x.length ? fnum(x.reduce((s, d) => s + d, 0) / x.length, 1) + ' d' : '—';
+    const partes = []; if (nPo) partes.push(nPo + ' PO'); if (nLotes) partes.push(nLotes + (nLotes === 1 ? ' lote' : ' lotes'));
+    const cuenta = partes.length ? partes.join(' + ') : '0 PO';
+    $('kpiCards').insertAdjacentHTML('beforeend',
+      card('Llegada a puerto → vaciado', prom(a), 'Promedio de días calendario (n = ' + a.length + ' PO)', 'text-blue-700', 'timer') +
+      card('Vaciado → pago de impuestos', prom(b), 'Promedio de días calendario (n = ' + cuenta + ')', 'text-blue-700', 'timer'));
+  }
   const byMonth = aggregate(R, r => r.fecha_llegada_firplak ? r.fecha_llegada_firplak.slice(0, 7) : null).sort((a, b) => a.key.localeCompare(b.key));
   $('chartMonth').innerHTML = svgMonth(byMonth);
   $('tblMonth').innerHTML = kpiTable(byMonth, 'Mes de llegada', k => esc(fmes(k)));

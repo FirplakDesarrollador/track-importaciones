@@ -38,7 +38,7 @@
 
 /* Línea de tiempo con 10 hitos (incluye levante y entrega conteo): 5 columnas en tabletas, 10 en pantallas grandes */
 @media (min-width: 1024px) { .stepper-10 { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
-@media (min-width: 1280px) { .stepper-10 { grid-template-columns: repeat(10, minmax(0, 1fr)); } }
+@media (min-width: 1280px) { .stepper-10 { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
 
 /* Accesibilidad (parte C): foco visible, filas que se abren con teclado, carga y movimiento reducido */
 :focus-visible{outline:2px solid #2563eb;outline-offset:2px}
